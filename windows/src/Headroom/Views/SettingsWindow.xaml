@@ -1,0 +1,112 @@
+<Window x:Class="Headroom.Views.SettingsWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Headroom Settings" Width="560" Height="640" ResizeMode="CanMinimize" WindowStartupLocation="CenterScreen"
+        Background="{DynamicResource WindowBackground}" FontFamily="{StaticResource UiFont}" UseLayoutRounding="True"
+        Icon="pack://application:,,,/Assets/Headroom.ico">
+  <Window.Resources>
+    <Style x:Key="Group" TargetType="Border">
+      <Setter Property="CornerRadius" Value="10" />
+      <Setter Property="Background" Value="{DynamicResource CardBackground}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource CardBorder}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Margin" Value="0,0,0,18" />
+    </Style>
+    <Style x:Key="GroupTitle" TargetType="TextBlock">
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+      <Setter Property="Margin" Value="4,0,0,8" />
+    </Style>
+    <Style x:Key="RowText" TargetType="TextBlock">
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+      <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+  </Window.Resources>
+  <ScrollViewer VerticalScrollBarVisibility="Auto">
+    <StackPanel Margin="22">
+      <TextBlock Text="General" Style="{StaticResource GroupTitle}" />
+      <Border Style="{StaticResource Group}">
+        <StackPanel>
+          <Grid Margin="14,12">
+            <TextBlock Text="Start Headroom when I sign in" Style="{StaticResource RowText}" />
+            <CheckBox x:Name="StartAtLogin" Style="{StaticResource Switch}" HorizontalAlignment="Right" Click="StartAtLogin_Click" />
+          </Grid>
+          <Border Height="1" Background="{DynamicResource DividerBrush}" Margin="14,0" />
+          <Grid Margin="14,12">
+            <TextBlock Text="Show free space in the tray icon" Style="{StaticResource RowText}" />
+            <CheckBox x:Name="ShowFree" Style="{StaticResource Switch}" HorizontalAlignment="Right" Click="Changed_Click" />
+          </Grid>
+        </StackPanel>
+      </Border>
+
+      <TextBlock Text="Automatic cleaning" Style="{StaticResource GroupTitle}" />
+      <Border Style="{StaticResource Group}">
+        <StackPanel>
+          <Grid Margin="14,12">
+            <TextBlock Text="Clean Go build leftovers every day" Style="{StaticResource RowText}" />
+            <CheckBox x:Name="AutoGo" Style="{StaticResource Switch}" HorizontalAlignment="Right" Click="Changed_Click" />
+          </Grid>
+          <Border Height="1" Background="{DynamicResource DividerBrush}" Margin="14,0" />
+          <Grid Margin="14,12">
+            <StackPanel Margin="0,0,60,0">
+              <TextBlock Text="Quick clean by itself when space runs low" Style="{StaticResource RowText}" />
+              <TextBlock Text="Removes only what your tools rebuild: build output, build caches and download caches. At most every 6 hours." Style="{StaticResource Secondary}" TextWrapping="Wrap" Margin="0,3,0,0" />
+            </StackPanel>
+            <CheckBox x:Name="AutoLow" Style="{StaticResource Switch}" HorizontalAlignment="Right" VerticalAlignment="Center" Click="Changed_Click" />
+          </Grid>
+          <Border Height="1" Background="{DynamicResource DividerBrush}" Margin="14,0" />
+          <Grid Margin="14,12">
+            <TextBlock Text="Notify me after an automatic clean" Style="{StaticResource RowText}" />
+            <CheckBox x:Name="Notify" Style="{StaticResource Switch}" HorizontalAlignment="Right" Click="Changed_Click" />
+          </Grid>
+          <Border Height="1" Background="{DynamicResource DividerBrush}" Margin="14,0" />
+          <Grid Margin="14,10">
+            <TextBlock x:Name="WarnLabel" Style="{StaticResource RowText}" />
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+              <Button Content="−" Width="30" Click="WarnDown_Click" ToolTip="5 GB less" />
+              <Button Content="+" Width="30" Margin="6,0,0,0" Click="WarnUp_Click" ToolTip="5 GB more" />
+            </StackPanel>
+          </Grid>
+          <Border Height="1" Background="{DynamicResource DividerBrush}" Margin="14,0" />
+          <Grid Margin="14,12">
+            <TextBlock Text="Last automatic clean" Style="{StaticResource RowText}" />
+            <TextBlock x:Name="LastAuto" Style="{StaticResource Secondary}" FontSize="12.5" HorizontalAlignment="Right" VerticalAlignment="Center" />
+          </Grid>
+        </StackPanel>
+      </Border>
+
+      <TextBlock Text="Project folders" Style="{StaticResource GroupTitle}" />
+      <Border Style="{StaticResource Group}" Margin="0,0,0,6">
+        <StackPanel>
+          <ItemsControl x:Name="Roots">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate>
+                <Grid Margin="14,8">
+                  <StackPanel Orientation="Horizontal">
+                    <TextBlock Text="&#xE8B7;" FontFamily="{StaticResource IconFont}" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" />
+                    <TextBlock Text="{Binding}" FontSize="12.5" Foreground="{DynamicResource TextPrimary}" Margin="10,0,0,0" VerticalAlignment="Center" />
+                  </StackPanel>
+                  <Button Style="{StaticResource IconButton}" Content="&#xE738;" HorizontalAlignment="Right" ToolTip="Stop looking in this folder" Click="RemoveRoot_Click" />
+                </Grid>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+          <Button Content="Add folder…" HorizontalAlignment="Left" Margin="14,8,14,12" Click="AddRoot_Click" />
+        </StackPanel>
+      </Border>
+      <TextBlock Text="Headroom looks for node_modules and .next folders inside these folders. It never deletes anything outside them, your temp folder, or tool caches."
+                 Style="{StaticResource Secondary}" TextWrapping="Wrap" Margin="4,0,4,18" />
+
+      <TextBlock Text="History" Style="{StaticResource GroupTitle}" />
+      <Border Style="{StaticResource Group}">
+        <Grid Margin="14,10">
+          <TextBlock x:Name="Freed" Style="{StaticResource RowText}" />
+          <Button Content="Show activity" HorizontalAlignment="Right" Click="Activity_Click" />
+        </Grid>
+      </Border>
+      <TextBlock x:Name="Version" Style="{StaticResource Tertiary}" HorizontalAlignment="Center" />
+    </StackPanel>
+  </ScrollViewer>
+</Window>

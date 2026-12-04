@@ -1,0 +1,25 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <SolidColorBrush x:Key="WindowBackground" Color="#F3F3F3" />
+  <SolidColorBrush x:Key="FlyoutBackground" Color="#F9F9F9" />
+  <SolidColorBrush x:Key="CardBackground" Color="#FFFFFF" />
+  <SolidColorBrush x:Key="CardBorder" Color="#E3E3E3" />
+  <SolidColorBrush x:Key="SubtleBackground" Color="#F6F6F6" />
+  <SolidColorBrush x:Key="HoverBackground" Color="#0D000000" />
+  <SolidColorBrush x:Key="SelectedBackground" Color="#17000000" />
+  <SolidColorBrush x:Key="TextPrimary" Color="#1B1B1B" />
+  <SolidColorBrush x:Key="TextSecondary" Color="#5C5C5C" />
+  <SolidColorBrush x:Key="TextTertiary" Color="#8A8A8A" />
+  <SolidColorBrush x:Key="DividerBrush" Color="#E6E6E6" />
+  <SolidColorBrush x:Key="AccentBrush" Color="#0F6C7C" />
+  <SolidColorBrush x:Key="AccentForeground" Color="#FFFFFF" />
+  <SolidColorBrush x:Key="SuccessBrush" Color="#2E7D5B" />
+  <SolidColorBrush x:Key="WarningBrush" Color="#B86E00" />
+  <SolidColorBrush x:Key="CriticalBrush" Color="#C23B32" />
+  <SolidColorBrush x:Key="ControlBackground" Color="#FFFFFF" />
+  <SolidColorBrush x:Key="ControlBorder" Color="#D2D2D2" />
+  <SolidColorBrush x:Key="ControlHover" Color="#F5F5F5" />
+  <SolidColorBrush x:Key="ScrollThumb" Color="#C4C4C4" />
+  <SolidColorBrush x:Key="SidebarBackground" Color="#EBEBEB" />
+  <Color x:Key="ShadowColor">#33000000</Color>
+</ResourceDictionary>

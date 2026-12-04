@@ -1,0 +1,104 @@
+name: Build
+
+on:
+  push:
+    branches: [main, windows]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  macos:
+    name: macOS tests
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test
+        working-directory: macos
+        run: swift test
+
+  windows:
+    name: Windows build
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Test
+        working-directory: windows
+        run: dotnet test tests/Headroom.Core.Tests -c Release
+
+      - name: Publish
+        working-directory: windows
+        run: |
+          foreach ($rid in "win-x64", "win-arm64") {
+            dotnet publish src/Headroom -c Release -r $rid --self-contained `
+              -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
+              -p:EnableCompressionInSingleFile=true -p:DebugType=none -o dist/$rid
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          Get-ChildItem dist -Recurse | Format-Table FullName, Length
+
+      - name: Create demo projects
+        run: |
+          $demo = Join-Path $env:RUNNER_TEMP "Projects"
+          $old = (Get-Date).AddDays(-12)
+          function Fill($folder, $file, $mb) {
+            New-Item -ItemType Directory -Force $folder | Out-Null
+            fsutil file createnew (Join-Path $folder $file) ($mb * 1MB) | Out-Null
+          }
+          Fill "$demo\storefront\node_modules\next\dist" "server.js" 180
+          Fill "$demo\storefront\.next\cache" "webpack.pack" 95
+          Fill "$demo\dashboard\node_modules\react-dom" "index.js" 120
+          Fill "$demo\api-gateway\node_modules\typescript\lib" "tsc.js" 64
+          Fill "$demo\docs-site\.next\server" "app.js" 28
+          Fill "$env:USERPROFILE\Downloads" "ubuntu-24.04-desktop-amd64.iso" 420
+          Fill "$env:TEMP\go-build4185332" "a.out" 36
+          Get-ChildItem $demo -Recurse -Force | ForEach-Object { $_.LastWriteTime = $old }
+          (Get-Item "$env:TEMP\go-build4185332").LastWriteTime = (Get-Date).AddDays(-2)
+          "DEMO=$demo" | Out-File -Append $env:GITHUB_ENV
+
+      - name: Render snapshots
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP "snapshots"
+          $p = Start-Process windows/dist/win-x64/Headroom.exe -ArgumentList "--snapshot", "`"$out`"", "--roots", "`"$env:DEMO`"" -PassThru -Wait
+          "Exit code: $($p.ExitCode)"
+          Get-ChildItem $out | Format-Table Name, Length
+          if (-not (Test-Path "$out\flyout-light.png")) { throw "No snapshots were rendered" }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: snapshots
+          path: ${{ runner.temp }}/snapshots
+
+      - name: Build installer
+        working-directory: windows/installer
+        run: |
+          $version = ([xml](Get-Content ../src/Headroom/Headroom.csproj)).Project.PropertyGroup.Version | Select-Object -First 1
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress | Out-Null
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          & $iscc /DAppVersion=$version Headroom.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item ../dist/win-x64/Headroom.exe ../dist/Headroom-$version-x64-portable.exe
+          Copy-Item ../dist/win-arm64/Headroom.exe ../dist/Headroom-$version-arm64-portable.exe
+          Get-ChildItem ../dist -File | ForEach-Object {
+            "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name
+          } | Out-File -Encoding ascii ../dist/SHA256SUMS-windows.txt
+          Get-Content ../dist/SHA256SUMS-windows.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: |
+            windows/dist/*.exe
+            windows/dist/SHA256SUMS-windows.txt

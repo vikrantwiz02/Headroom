@@ -1,0 +1,102 @@
+<UserControl x:Class="Headroom.Views.CategoryCard" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:c="clr-namespace:Headroom.Controls">
+  <StackPanel>
+    <!-- Header: click to open the category. -->
+    <Button Style="{StaticResource RowButton}" Click="Header_Click" ToolTip="{Binding Consequence}">
+      <Grid Margin="10,9">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" />
+        </Grid.ColumnDefinitions>
+        <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource CategoryTileTemplate}" VerticalAlignment="Center" />
+        <StackPanel Grid.Column="1" Margin="10,0,8,0" VerticalAlignment="Center">
+          <StackPanel Orientation="Horizontal">
+            <TextBlock Text="{Binding Title}" FontSize="12.5" FontWeight="Medium" Foreground="{DynamicResource TextPrimary}" />
+            <Border Margin="6,0,0,0" CornerRadius="7" Padding="5,0" Background="{DynamicResource HoverBackground}"
+                    Visibility="{Binding HasSelected, Converter={StaticResource Visible}}">
+              <TextBlock Text="{Binding SelectedText}" FontSize="9.5" FontWeight="SemiBold" Foreground="{Binding Color}" />
+            </Border>
+          </StackPanel>
+          <TextBlock Text="{Binding Subtitle}" Style="{StaticResource Secondary}" FontSize="10.5" TextTrimming="CharacterEllipsis" Margin="0,2,0,0" />
+          <c:ProportionBar Fraction="{Binding Fraction}" Fill="{Binding Color}" Height="3" Margin="0,5,0,0"
+                           Visibility="{Binding HasItems, Converter={StaticResource Visible}}" />
+        </StackPanel>
+        <Grid Grid.Column="2" VerticalAlignment="Center" Margin="0,0,8,0">
+          <TextBlock Text="{Binding SizeText}" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}"
+                     Visibility="{Binding ShowSize, Converter={StaticResource Visible}}" />
+          <TextBlock Text="…" FontSize="13" Foreground="{DynamicResource TextTertiary}" Visibility="{Binding IsScanning, Converter={StaticResource Visible}}" />
+          <TextBlock Text="&#xE73E;" FontFamily="{StaticResource IconFont}" FontSize="13" Foreground="{DynamicResource SuccessBrush}" ToolTip="All clean"
+                     Visibility="{Binding ShowCheck, Converter={StaticResource Visible}}" />
+        </Grid>
+        <TextBlock Grid.Column="3" Text="&#xE76C;" FontFamily="{StaticResource IconFont}" FontSize="10" Foreground="{DynamicResource TextTertiary}"
+                   VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5" Visibility="{Binding HasItems, Converter={StaticResource Visible}}">
+          <TextBlock.RenderTransform>
+            <RotateTransform Angle="{Binding IsExpanded, Converter={x:Static c:Converters.ChevronAngle}}" />
+          </TextBlock.RenderTransform>
+        </TextBlock>
+      </Grid>
+    </Button>
+
+    <!-- Opened: every item with its own checkbox and buttons. -->
+    <StackPanel Background="{DynamicResource SubtleBackground}" Visibility="{Binding IsExpanded, Converter={StaticResource Visible}}">
+      <Grid Margin="46,6,10,6">
+        <CheckBox Content="Select all" IsChecked="{Binding AllSelected, Mode=TwoWay}" VerticalAlignment="Center" />
+        <Button HorizontalAlignment="Right" Click="CleanAll_Click" IsEnabled="{Binding IsBusy, Converter={x:Static c:Converters.Not}}" Padding="9,3">
+          <StackPanel Orientation="Horizontal">
+            <TextBlock Text="&#xE74D;" FontFamily="{StaticResource IconFont}" FontSize="11" Margin="0,0,6,0" VerticalAlignment="Center" />
+            <TextBlock Text="{Binding CleanAllText}" FontSize="11" FontWeight="Medium" />
+          </StackPanel>
+        </Button>
+      </Grid>
+      <ItemsControl ItemsSource="{Binding Preview}">
+        <ItemsControl.ItemTemplate>
+          <DataTemplate>
+            <Grid x:Name="Row" Background="Transparent">
+              <Grid Margin="20,5,10,5">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay}" VerticalAlignment="Center" ToolTip="Select to delete with others" />
+                <StackPanel Grid.Column="1" Margin="8,0,6,0">
+                  <StackPanel Orientation="Horizontal">
+                    <TextBlock Text="{Binding Name}" FontSize="11.5" FontWeight="Medium" Foreground="{DynamicResource TextPrimary}" TextTrimming="CharacterEllipsis" MaxWidth="190" />
+                    <Border Margin="5,0,0,0" CornerRadius="6" Padding="4,0" Background="#2EE9A23B" Visibility="{Binding IsInUse, Converter={StaticResource Visible}}"
+                            ToolTip="This app is running. Quit it before cleaning its cache for the best result.">
+                      <TextBlock Text="open" FontSize="9" FontWeight="SemiBold" Foreground="{DynamicResource WarningBrush}" />
+                    </Border>
+                  </StackPanel>
+                  <TextBlock Text="{Binding Location}" Style="{StaticResource Tertiary}" FontSize="10" TextTrimming="CharacterEllipsis" />
+                </StackPanel>
+                <StackPanel Grid.Column="2" HorizontalAlignment="Right" Margin="0,0,6,0">
+                  <TextBlock Text="{Binding SizeText}" FontSize="11" FontWeight="Medium" Foreground="{DynamicResource TextPrimary}" HorizontalAlignment="Right" />
+                  <TextBlock Text="{Binding AgeText}" Style="{StaticResource Tertiary}" FontSize="9.5" HorizontalAlignment="Right" />
+                </StackPanel>
+                <StackPanel x:Name="Actions" Grid.Column="3" Orientation="Horizontal" Opacity="0.6">
+                  <Button Style="{StaticResource IconButton}" Content="&#xE721;" Width="24" Height="24" FontSize="11" ToolTip="Show in Explorer" Click="Reveal_Click" />
+                  <Button Style="{StaticResource IconButton}" Content="&#xE74D;" Width="24" Height="24" FontSize="11" ToolTip="{Binding TrashTip}"
+                          IsEnabled="{Binding IsBusy, Converter={x:Static c:Converters.Not}}" Click="Delete_Click" />
+                </StackPanel>
+              </Grid>
+              <Grid.ContextMenu>
+                <ContextMenu>
+                  <MenuItem Header="Show in Explorer" Click="Reveal_Click" />
+                  <MenuItem Header="Copy path" Click="Copy_Click" />
+                  <Separator />
+                  <MenuItem Header="{Binding TrashTip}" Click="Delete_Click" />
+                </ContextMenu>
+              </Grid.ContextMenu>
+            </Grid>
+            <DataTemplate.Triggers>
+              <Trigger SourceName="Row" Property="IsMouseOver" Value="True">
+                <Setter TargetName="Row" Property="Background" Value="{DynamicResource HoverBackground}" />
+                <Setter TargetName="Actions" Property="Opacity" Value="1" />
+              </Trigger>
+            </DataTemplate.Triggers>
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
+      <Button Style="{StaticResource LinkButton}" Content="{Binding ShowAllText}" Margin="46,6,0,6" HorizontalAlignment="Left"
+              Visibility="{Binding HasMore, Converter={StaticResource Visible}}" Click="ShowAll_Click" />
+      <TextBlock Text="{Binding Consequence}" Style="{StaticResource Tertiary}" FontSize="10" TextWrapping="Wrap" Margin="46,3,10,9" />
+    </StackPanel>
+  </StackPanel>
+</UserControl>

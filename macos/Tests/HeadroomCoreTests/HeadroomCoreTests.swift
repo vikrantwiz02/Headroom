@@ -240,4 +240,23 @@ final class HeadroomCoreTests: XCTestCase {
         XCTAssertEqual(a.cleanedIDs, ["x", "y"])
         XCTAssertEqual(a.failures, ["oops"])
     }
+
+    // MARK: Shared spec
+
+    /// The same cases run in the Windows test suite, so both apps follow one set of rules.
+    func testSharedSafetyCasesFromSpec() throws {
+        struct Spec: Decodable {
+            struct Case: Decodable { let category: String; let name: String; let allowed: Bool; let platforms: [String] }
+            let cases: [Case]
+        }
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let data = try Data(contentsOf: root.appendingPathComponent("spec/safety-cases.json"))
+        let cases = try JSONDecoder().decode(Spec.self, from: data).cases.filter { $0.platforms.contains("macos") }
+        XCTAssertGreaterThan(cases.count, 15)
+        for c in cases {
+            let category = try XCTUnwrap(CategoryID(rawValue: c.category), "Unknown category \(c.category) in spec")
+            XCTAssertEqual(SafetyGuard.nameMatches(c.name, category: category), c.allowed, "\(c.category) / \(c.name)")
+        }
+    }
 }

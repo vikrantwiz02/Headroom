@@ -1,0 +1,51 @@
+<UserControl x:Class="Headroom.Views.HeroPanel" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:c="clr-namespace:Headroom.Controls">
+  <Border x:Name="Panel" CornerRadius="14" Padding="14" Background="{Binding HeroGradient}">
+    <StackPanel>
+      <Grid>
+        <StackPanel Orientation="Horizontal">
+          <TextBlock x:Name="Free" Text="{Binding FreeText}" FontFamily="{StaticResource DisplayFont}" FontSize="30" FontWeight="SemiBold" Foreground="White" />
+          <TextBlock x:Name="FreeLabel" Text="free" FontSize="14" FontWeight="Medium" Foreground="#B3FFFFFF" VerticalAlignment="Bottom" Margin="6,0,0,6" />
+        </StackPanel>
+        <Button Style="{StaticResource IconButton}" Content="&#xE72C;" Foreground="#C0FFFFFF" HorizontalAlignment="Right" VerticalAlignment="Top"
+                ToolTip="{Binding RescanTip}" IsEnabled="{Binding IsScanning, Converter={x:Static c:Converters.Not}}" Click="Rescan_Click" />
+      </Grid>
+      <TextBlock x:Name="Status" Text="{Binding StatusLine}" FontSize="11.5" Foreground="#B8FFFFFF" Margin="0,0,0,8" />
+      <c:StrataCylinder x:Name="Cylinder" Height="30" Margin="0,4,0,8" Segments="{Binding Segments}" Total="{Binding DiskTotal}" WarnAt="{Binding WarnAt}" />
+      <WrapPanel x:Name="Legend" Margin="0,2,0,0">
+        <WrapPanel.Resources>
+          <Style TargetType="TextBlock"><Setter Property="FontSize" Value="10.5" /><Setter Property="VerticalAlignment" Value="Center" /></Style>
+        </WrapPanel.Resources>
+        <Border Width="9" Height="9" CornerRadius="2.5" Background="#7F8A97" Margin="0,0,5,0" />
+        <TextBlock Text="Apps &amp; files" Foreground="#A6FFFFFF" />
+        <TextBlock Text="{Binding LegendOther}" Foreground="#E6FFFFFF" Margin="5,0,14,0" />
+        <Border Width="9" Height="9" CornerRadius="2.5" Background="{Binding HeroAccent}" Margin="0,0,5,0" />
+        <TextBlock Text="Cleanable" Foreground="#A6FFFFFF" />
+        <TextBlock Text="{Binding LegendCleanable}" Foreground="#E6FFFFFF" Margin="5,0,14,0" />
+        <Border Width="9" Height="9" CornerRadius="2.5" BorderBrush="#80FFFFFF" BorderThickness="1" Margin="0,0,5,0" />
+        <TextBlock Text="Free" Foreground="#A6FFFFFF" />
+        <TextBlock Text="{Binding LegendFree}" Foreground="#E6FFFFFF" Margin="5,0,0,0" />
+      </WrapPanel>
+      <Grid Margin="0,12,0,0">
+        <Button x:Name="Quick" HorizontalAlignment="Left" Click="QuickClean_Click" IsEnabled="{Binding CanQuickClean}" Cursor="Hand"
+                ToolTip="Removes only what your tools rebuild by themselves: build output, build caches and download caches.">
+          <Button.Template>
+            <ControlTemplate TargetType="Button">
+              <Border x:Name="Pill" CornerRadius="16" Background="{Binding HeroAccent}" Padding="13,7">
+                <StackPanel Orientation="Horizontal">
+                  <TextBlock Text="✦" Foreground="#10252B" FontSize="12" Margin="0,0,7,0" VerticalAlignment="Center" />
+                  <TextBlock x:Name="QuickText" Text="{Binding QuickCleanText}" Foreground="#10252B" FontWeight="SemiBold" FontSize="12.5" />
+                </StackPanel>
+              </Border>
+              <ControlTemplate.Triggers>
+                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Pill" Property="Opacity" Value="0.9" /></Trigger>
+                <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Pill" Property="Opacity" Value="0.55" /></Trigger>
+              </ControlTemplate.Triggers>
+            </ControlTemplate>
+          </Button.Template>
+        </Button>
+        <TextBlock x:Name="Warn" Text="{Binding WarnText}" FontSize="10.5" Foreground="#8CFFFFFF" HorizontalAlignment="Right" VerticalAlignment="Center" />
+      </Grid>
+    </StackPanel>
+  </Border>
+</UserControl>

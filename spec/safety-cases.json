@@ -1,0 +1,40 @@
+{
+  "description": "Names each category may and may not clean. Both the macOS and Windows test suites load this file, so the safety rules stay the same on both platforms.",
+  "cases": [
+    { "category": "goTemp", "name": "go-build3142260404", "allowed": true, "platforms": ["macos", "windows"] },
+    { "category": "goTemp", "name": "go-link-3990886066", "allowed": true, "platforms": ["macos", "windows"] },
+    { "category": "goTemp", "name": "golang-stuff", "allowed": false, "platforms": ["macos", "windows"] },
+    { "category": "goTemp", "name": "tmp.jAF2BvSIz6", "allowed": false, "platforms": ["macos", "windows"] },
+
+    { "category": "nextBuild", "name": ".next", "allowed": true, "platforms": ["macos", "windows"] },
+    { "category": "nextBuild", "name": "next", "allowed": false, "platforms": ["macos", "windows"] },
+    { "category": "nextBuild", "name": ".nextjs", "allowed": false, "platforms": ["macos", "windows"] },
+
+    { "category": "nodeModules", "name": "node_modules", "allowed": true, "platforms": ["macos", "windows"] },
+    { "category": "nodeModules", "name": "node_modules_old", "allowed": false, "platforms": ["macos", "windows"] },
+    { "category": "nodeModules", "name": "src", "allowed": false, "platforms": ["macos", "windows"] },
+
+    { "category": "goCache", "name": "go-build", "allowed": true, "platforms": ["macos", "windows"] },
+    { "category": "goCache", "name": "go-cache", "allowed": false, "platforms": ["macos", "windows"] },
+    { "category": "goModules", "name": "mod", "allowed": true, "platforms": ["macos", "windows"] },
+    { "category": "goModules", "name": "pkg", "allowed": false, "platforms": ["macos", "windows"] },
+
+    { "category": "toolCaches", "name": "pre-commit", "allowed": true, "platforms": ["macos", "windows"] },
+    { "category": "toolCaches", "name": ".hidden", "allowed": false, "platforms": ["macos", "windows"] },
+
+    { "category": "largeDownloads", "name": "installer.dmg", "allowed": true, "platforms": ["macos", "windows"] },
+    { "category": "largeDownloads", "name": ".DS_Store", "allowed": false, "platforms": ["macos", "windows"] },
+
+    { "category": "appCaches", "name": "com.google.Chrome", "allowed": true, "platforms": ["macos"] },
+    { "category": "appCaches", "name": "com.apple.Safari", "allowed": false, "platforms": ["macos"] },
+    { "category": "appCaches", "name": "go-build", "allowed": false, "platforms": ["macos"] },
+    { "category": "appCaches", "name": "Cache", "allowed": true, "platforms": ["windows"] },
+    { "category": "appCaches", "name": "Code Cache", "allowed": true, "platforms": ["windows"] },
+    { "category": "appCaches", "name": "GPUCache", "allowed": true, "platforms": ["windows"] },
+    { "category": "appCaches", "name": "Documents", "allowed": false, "platforms": ["windows"] },
+
+    { "category": "xcodeDerivedData", "name": "MyApp-abcdefghijklmnopqrstuvwxyz", "allowed": true, "platforms": ["macos"] },
+    { "category": "tempFiles", "name": "setup-log.txt", "allowed": true, "platforms": ["windows"] },
+    { "category": "tempFiles", "name": "go-build123", "allowed": false, "platforms": ["windows"] }
+  ]
+}
