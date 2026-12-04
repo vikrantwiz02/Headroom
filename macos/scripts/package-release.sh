@@ -18,6 +18,6 @@ ln -s /Applications "$STAGE/Applications"
 hdiutil create -volname "Headroom $VERSION" -srcfolder "$STAGE" -ov -format UDZO "$DIST/Headroom-$VERSION.dmg" >/dev/null
 rm -rf "$STAGE"
 
-(cd "$DIST" && shasum -a 256 Headroom-"$VERSION".* > SHA256SUMS.txt)
-cat "$DIST/SHA256SUMS.txt"
+(cd "$DIST" && shasum -a 256 Headroom-"$VERSION".* > SHA256SUMS-macos.txt)
+cat "$DIST/SHA256SUMS-macos.txt"
 echo "Packaged Headroom $VERSION in $DIST/"
