@@ -70,6 +70,7 @@ jobs:
           $p = Start-Process windows/dist/win-x64/Headroom.exe -ArgumentList "--snapshot", "`"$out`"", "--roots", "`"$env:DEMO`"" -PassThru -Wait
           "Exit code: $($p.ExitCode)"
           Get-ChildItem $out | Format-Table Name, Length
+          if (Test-Path "$out\error.txt") { Get-Content "$out\error.txt"; throw "Snapshot mode failed" }
           if (-not (Test-Path "$out\flyout-light.png")) { throw "No snapshots were rendered" }
 
       - uses: actions/upload-artifact@v4

@@ -29,6 +29,15 @@ public partial class App : Application
         var snapshotIndex = Array.IndexOf(args, "--snapshot");
         var snapshotDir = snapshotIndex >= 0 && snapshotIndex + 1 < args.Length ? args[snapshotIndex + 1] : null;
 
+        DispatcherUnhandledException += (_, ex) =>
+        {
+            Log(ex.Exception, snapshotDir);
+            if (snapshotDir != null) { Shutdown(1); ex.Handled = true; return; }
+            MessageBox.Show($"Headroom hit a problem and will keep running.\n\n{ex.Exception.Message}\n\nDetails were saved to {CrashLog}.", "Headroom");
+            ex.Handled = true;
+        };
+        TaskScheduler.UnobservedTaskException += (_, ex) => { Log(ex.Exception, snapshotDir); ex.SetObserved(); };
+
         if (snapshotDir == null)
         {
             _instance = new Mutex(true, InstanceName, out var first);
@@ -60,8 +69,8 @@ public partial class App : Application
 
         if (snapshotDir != null)
         {
-            await Snapshot.RunAsync(snapshotDir);
-            Shutdown();
+            try { await Snapshot.RunAsync(snapshotDir); Shutdown(); }
+            catch (Exception ex) { Log(ex, snapshotDir); Shutdown(1); }
             return;
         }
 
@@ -81,6 +90,19 @@ public partial class App : Application
         if (firstLaunch)
             _tray.Notify("Headroom is running", "It lives in the system tray. Drag its icon from the ^ menu onto the taskbar to keep it in view.");
         await _state.StartAsync();
+    }
+
+    static string CrashLog => Path.Combine(Core.AppData.Folder, "crash.log");
+
+    static void Log(Exception exception, string? snapshotDir)
+    {
+        try
+        {
+            var path = snapshotDir != null ? Path.Combine(snapshotDir, "error.txt") : CrashLog;
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.AppendAllText(path, $"{DateTime.Now:u}\n{exception}\n\n");
+        }
+        catch { }
     }
 
     void UpdateTray() => _tray?.Update(_state.Disk, _state.Level, _state.Settings.ShowFreeInTray, _state.VolumeName);
