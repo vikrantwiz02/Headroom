@@ -12,7 +12,7 @@ jobs:
     name: macOS tests
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Test
         working-directory: macos
         run: swift test
@@ -24,9 +24,9 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 8.0.x
 
@@ -73,7 +73,7 @@ jobs:
           if (Test-Path "$out\error.txt") { Get-Content "$out\error.txt"; throw "Snapshot mode failed" }
           if (-not (Test-Path "$out\flyout-light.png")) { throw "No snapshots were rendered" }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         if: always()
         with:
           name: snapshots
@@ -92,12 +92,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item ../dist/win-x64/Headroom.exe ../dist/Headroom-$version-x64-portable.exe
           Copy-Item ../dist/win-arm64/Headroom.exe ../dist/Headroom-$version-arm64-portable.exe
-          Get-ChildItem ../dist -File | ForEach-Object {
+          $sums = Get-ChildItem ../dist -File -Filter *.exe | ForEach-Object {
             "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name
-          } | Out-File -Encoding ascii ../dist/SHA256SUMS-windows.txt
+          }
+          $sums | Out-File -Encoding ascii ../dist/SHA256SUMS-windows.txt
           Get-Content ../dist/SHA256SUMS-windows.txt
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: windows-release
           path: |

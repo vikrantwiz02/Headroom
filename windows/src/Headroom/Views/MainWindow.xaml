@@ -267,11 +267,11 @@
           <DataGrid x:Name="Table" Grid.Row="2" Margin="14,0,14,10" ItemsSource="{Binding Items}" SelectionChanged="Table_SelectionChanged"
                     MouseDoubleClick="Table_DoubleClick" PreviewKeyDown="Table_KeyDown" Visibility="{Binding HasItems, Converter={StaticResource Visible}}">
             <DataGrid.Columns>
-              <DataGridTemplateColumn Header="Name" Width="2*" SortMemberPath="Name">
+              <DataGridTemplateColumn Header="Name" Width="3*" MinWidth="220" SortMemberPath="Name">
                 <DataGridTemplateColumn.CellTemplate>
                   <DataTemplate>
                     <StackPanel Orientation="Horizontal">
-                      <TextBlock Text="{Binding Name}" FontWeight="Medium" TextTrimming="CharacterEllipsis" />
+                      <TextBlock Text="{Binding Name}" FontWeight="Medium" TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}" />
                       <Border Margin="6,0,0,0" CornerRadius="6" Padding="4,0" Background="#2EE9A23B" VerticalAlignment="Center" Visibility="{Binding IsInUse, Converter={StaticResource Visible}}">
                         <TextBlock Text="open" FontSize="9" FontWeight="SemiBold" Foreground="{DynamicResource WarningBrush}" />
                       </Border>
@@ -279,7 +279,7 @@
                   </DataTemplate>
                 </DataGridTemplateColumn.CellTemplate>
               </DataGridTemplateColumn>
-              <DataGridTextColumn Header="Location" Width="3*" Binding="{Binding Location}" SortMemberPath="Location">
+              <DataGridTextColumn Header="Location" Width="2*" Binding="{Binding Location}" SortMemberPath="Location">
                 <DataGridTextColumn.ElementStyle>
                   <Style TargetType="TextBlock"><Setter Property="Foreground" Value="{DynamicResource TextSecondary}" /><Setter Property="TextTrimming" Value="CharacterEllipsis" /></Style>
                 </DataGridTextColumn.ElementStyle>
