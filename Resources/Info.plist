@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>Headroom</string>
+    <key>CFBundleDisplayName</key>
+    <string>Headroom</string>
+    <key>CFBundleIdentifier</key>
+    <string>app.headroom.Headroom</string>
+    <key>CFBundleExecutable</key>
+    <string>Headroom</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.1.0</string>
+    <key>CFBundleVersion</key>
+    <string>2</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.developer-tools</string>
+    <key>NSHumanReadableCopyright</key>
+    <string>Copyright © 2026 Vikrant Kumar. MIT License.</string>
+    <key>NSDocumentsFolderUsageDescription</key>
+    <string>Headroom looks for node_modules and .next folders in your project folders so you can clean them.</string>
+    <key>NSDownloadsFolderUsageDescription</key>
+    <string>Headroom lists large files in Downloads so you can move the ones you no longer need to the Trash.</string>
+    <key>NSDesktopFolderUsageDescription</key>
+    <string>Headroom looks for node_modules and .next folders in project folders you add.</string>
+</dict>
+</plist>
