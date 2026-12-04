@@ -95,7 +95,7 @@ jobs:
           $sums = Get-ChildItem ../dist -File -Filter *.exe | ForEach-Object {
             "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name
           }
-          $sums | Out-File -Encoding ascii ../dist/SHA256SUMS-windows.txt
+          [IO.File]::WriteAllText("$PWD/../dist/SHA256SUMS-windows.txt", ($sums -join "`n") + "`n")
           Get-Content ../dist/SHA256SUMS-windows.txt
 
       - uses: actions/upload-artifact@v5
