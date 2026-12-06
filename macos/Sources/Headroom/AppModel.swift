@@ -42,7 +42,11 @@ final class Preferences {
 
     /// Folders to watch without the ones Headroom refuses, such as a dangerous folder edited into the preferences by hand.
     var allowedWatchedFolders: [URL] {
-        watchedFolders.map { URL(fileURLWithPath: $0) }.filter { WatchedFolders.isAllowed($0) }
+        watchedFolders.map { URL(fileURLWithPath: $0) }.filter(isAllowedWatchedFolder)
+    }
+
+    func isAllowedWatchedFolder(_ url: URL) -> Bool {
+        WatchedFolders.isAllowed(url, projectRoots: projectRoots.map { URL(fileURLWithPath: $0) })
     }
 }
 

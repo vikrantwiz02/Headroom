@@ -74,7 +74,7 @@ struct SettingsView: View {
                         Image(systemName: "folder").foregroundStyle(.secondary)
                         Text(Format.abbreviate(folder))
                         Spacer()
-                        if !WatchedFolders.isAllowed(URL(fileURLWithPath: folder)) {
+                        if !prefs.isAllowedWatchedFolder(URL(fileURLWithPath: folder)) {
                             Text("Ignored").font(.caption).foregroundStyle(.secondary)
                                 .help("Headroom never watches this folder.")
                         }
@@ -135,13 +135,13 @@ struct SettingsView: View {
         panel.message = "Choose folders whose contents can be recreated, such as a tool's own cache."
         NSApp.activate(ignoringOtherApps: true)
         guard panel.runModal() == .OK else { return }
-        let refused = panel.urls.filter { !WatchedFolders.isAllowed($0) }
-        let new = panel.urls.filter { WatchedFolders.isAllowed($0) }.map(\.path)
+        let refused = panel.urls.filter { !model.prefs.isAllowedWatchedFolder($0) }
+        let new = panel.urls.filter { model.prefs.isAllowedWatchedFolder($0) }.map(\.path)
             .filter { !model.prefs.watchedFolders.contains($0) }
         model.prefs.watchedFolders += new
         watchMessage = refused.isEmpty ? nil
             : "Not added: \(ListFormatter.localizedString(byJoining: refused.map { Format.abbreviate($0.path) })). "
-            + "Headroom never watches system folders, your home folder, or Documents, Desktop, Downloads and Library."
+            + "Headroom never watches system or personal folders, project, temp or cache folders, or a folder that contains one."
         if !new.isEmpty { Task { await model.scanAll() } }
     }
 }
