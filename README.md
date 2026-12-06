@@ -65,15 +65,19 @@ Each category is in one of three groups:
 | Go module downloads | Rebuilt | `go clean -modcache` | Same | Modules download again when needed. |
 | Package caches | Rebuilt | npm, `pnpm store prune`, `brew cleanup -s`, pip, Playwright | npm, `pnpm store prune`, Scoop, pip, Yarn, NuGet HTTP cache, Playwright | Downloaded again when needed. |
 | Xcode build data | Rebuilt | `~/Library/Developer/Xcode/DerivedData` | (macOS only) | Recreated on the next Xcode build. |
-| Old temp files | Rebuilt | (Windows only) | Items in `%TEMP%` untouched for 7 days | Apps create new temp files when they need them. |
+| Old temp files | Rebuilt | Your items of 1 MB or more in your temp folder and `/private/tmp` untouched for a day (Go leftovers, hidden items and Apple's are never touched) | Items in `%TEMP%` untouched for 7 days | Apps create new temp files when they need them. |
 | node_modules folders | Review first | `node_modules` in your project folders | Same | Run your package manager's install before working on that project again. |
+| Python environments | Review first | Folders with a `pyvenv.cfg` file (such as `venv` and `.venv`) in your project folders | Same | Create it again and reinstall its packages before working in that project. |
 | App caches | Review first | Folders in `~/Library/Caches` (Apple's are never touched) | Cache folders in `%LOCALAPPDATA%` and `%APPDATA%`, such as browser and Electron caches (Windows' own and Store apps' are never touched) | Apps rebuild them. Apps that are open are marked, so you can quit them first. |
 | Tool caches | Review first | Folders in `~/.cache` | Folders in `%USERPROFILE%\.cache` | Tools download or rebuild them. |
 | Xcode archives | Review first | `~/Library/Developer/Xcode/Archives` | (macOS only) | You can no longer re-upload or symbolicate those builds. |
 | Recycle Bin | Review first | (macOS only shows the Trash in Finder) | All drives | Those files can no longer be restored. |
 | Large downloads | Review first | Files over 100 MB in `~/Downloads` | Files over 100 MB in `Downloads` | **Moved to the Trash or Recycle Bin**, not deleted. |
+| Folders you choose | Review first | Each file or folder of 5 MB or more directly inside your **Folders to watch** | Same | Removed for good. Only watch folders whose contents can be recreated. |
 
 Choose which folders count as project folders in **Settings**. By default Headroom uses common ones like `Documents`, `Developer`, `Projects`, `source` and `code` in your home folder, when they exist.
+
+If a tool keeps a big cache of its own somewhere else, such as `~/.some-tool/cache`, add that folder under **Folders to watch** in **Settings**. The list is empty until you add one. Headroom refuses folders that would be dangerous to empty item by item: the disk itself, your home folder and any folder that contains it, system folders, and your Documents, Desktop, Downloads and (on macOS) Library folders.
 
 ## Safety
 
@@ -83,6 +87,8 @@ Every delete passes a guard first. An item is skipped, and you are told why, if 
 - Its name doesn't match its category (for example, a `node_modules` item that isn't named `node_modules`).
 - It is outside the folders its own category is allowed to touch. Each category has its own folders: a Downloads file can never be removed through the node_modules category.
 - It is one of the watched folders itself, rather than something inside it.
+- A Python environment no longer contains its `pyvenv.cfg` file, or that file is a link.
+- On macOS, an old temp file belongs to another user, or was changed in the last day.
 - On Windows, an app cache belongs to Windows itself or to a Store app.
 
 Other rules:

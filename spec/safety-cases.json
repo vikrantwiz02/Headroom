@@ -35,6 +35,17 @@
 
     { "category": "xcodeDerivedData", "name": "MyApp-abcdefghijklmnopqrstuvwxyz", "allowed": true, "platforms": ["macos"] },
     { "category": "tempFiles", "name": "setup-log.txt", "allowed": true, "platforms": ["windows"] },
-    { "category": "tempFiles", "name": "go-build123", "allowed": false, "platforms": ["windows"] }
+    { "category": "tempFiles", "name": "go-build123", "allowed": false, "platforms": ["windows"] },
+    { "category": "tempFiles", "name": "tmp.yYN0WzyzD2", "allowed": true, "platforms": ["macos"] },
+    { "category": "tempFiles", "name": "go-build123", "allowed": false, "platforms": ["macos"] },
+    { "category": "tempFiles", "name": ".hidden", "allowed": false, "platforms": ["macos"] },
+    { "category": "tempFiles", "name": "com.apple.Safari", "allowed": false, "platforms": ["macos"] },
+    { "category": "tempFiles", "name": "TemporaryItems", "allowed": false, "platforms": ["macos"] },
+
+    { "category": "pythonEnvs", "name": "venv", "allowed": true, "platforms": ["macos", "windows"] },
+    { "category": "pythonEnvs", "name": ".venv", "allowed": true, "platforms": ["macos", "windows"] },
+
+    { "category": "watchedFolders", "name": "3f9a2b", "allowed": true, "platforms": ["macos", "windows"] },
+    { "category": "watchedFolders", "name": ".cache", "allowed": true, "platforms": ["macos", "windows"] }
   ]
 }
