@@ -45,16 +45,23 @@ enum PathInfo {
         return stat(path, &status) == 0 && (status.st_mode & S_IFMT) == S_IFDIR
     }
 
-    /// The identities of `path` and of every folder above it up to `/`, found by asking the system for `..`
+    /// The status of `path` and of every folder above it up to `/`, found by asking the system for `..`
     /// of the real path, so a firmlink or a link in the path cannot hide an ancestor. Empty when it does not exist.
-    static func selfAndAncestors(_ path: String, limit: Int = 256) -> [FileIdentity] {
-        var identities: [FileIdentity] = []
+    static func selfAndAncestorStatuses(_ path: String, limit: Int = 256) -> [stat] {
+        var statuses: [stat] = []
+        var seen = Set<FileIdentity>()
         var current = realPath(path)
-        while let path = current, identities.count < limit,
-              let identity = FileIdentity.resolved(path), !identities.contains(identity) {
-            identities.append(identity)
+        while let path = current, statuses.count < limit {
+            var status = stat()
+            guard stat(path, &status) == 0, seen.insert(FileIdentity(status)).inserted else { break }
+            statuses.append(status)
             current = realPath(path + "/..")
         }
-        return identities
+        return statuses
+    }
+
+    /// The identities of `path` and of every folder above it up to `/`; see `selfAndAncestorStatuses`.
+    static func selfAndAncestors(_ path: String) -> [FileIdentity] {
+        selfAndAncestorStatuses(path).map(FileIdentity.init)
     }
 }

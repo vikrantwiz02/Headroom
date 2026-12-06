@@ -11,6 +11,7 @@ public enum SafetyError: Error, Equatable, CustomStringConvertible {
     case notOwned(String)
     case recentlyUsed(String)
     case otherVolume(String)
+    case rootChanged(String)
 
     public var description: String {
         switch self {
@@ -23,6 +24,7 @@ public enum SafetyError: Error, Equatable, CustomStringConvertible {
         case .notOwned(let p): "\(p) belongs to another user, so it was skipped."
         case .recentlyUsed(let p): "\(p) changed in the last day and may still be in use, so it was skipped."
         case .otherVolume(let p): "\(p) is a disk of its own or on another disk, so it was skipped."
+        case .rootChanged(let p): "\(p) is in a folder that is a link or changed after Headroom checked it, so it was skipped."
         }
     }
 }
@@ -65,18 +67,46 @@ public struct Locations: Sendable {
     public var downloads: URL { home.appendingPathComponent("Downloads") }
 }
 
+/// A scope root as it was when the guard was built. Items are compared against this, not against whatever
+/// the root path leads to at delete time, so swapping a root for a link or another folder cannot widen the scope.
+struct RootSnapshot: Sendable {
+    let path: String
+    /// The root path itself (a link is not followed).
+    let own: FileIdentity?
+    /// The folder the root path leads to.
+    let resolved: FileIdentity?
+    let realPath: String?
+    let wasLink: Bool
+
+    init(_ url: URL) {
+        path = url.path
+        own = FileIdentity.of(path)
+        resolved = FileIdentity.resolved(path)
+        realPath = PathInfo.realPath(path)
+        wasLink = PathInfo.isSymbolicLink(path)
+    }
+
+    /// Not a link, then or now, and still the same folder.
+    var isUnchanged: Bool {
+        !wasLink && own != nil && !PathInfo.isSymbolicLink(path) && FileIdentity.of(path) == own
+    }
+}
+
 /// Last line of defence before anything is deleted. Every removal goes through `validate`.
 public struct SafetyGuard: Sendable {
     public let scopes: [CategoryID: Scope]
+    let snapshots: [CategoryID: [RootSnapshot]]
 
+    /// Takes a snapshot of every root now; build the guard just before cleaning.
     public init(scopes: [CategoryID: Scope]) {
         self.scopes = scopes
+        self.snapshots = scopes.mapValues { $0.roots.map(RootSnapshot.init) }
     }
 
     /// Same roots for every category. Used by tests and simple setups.
     public init(allowedRoots: [URL]) {
         let scope = Scope(roots: allowedRoots)
-        self.scopes = Dictionary(uniqueKeysWithValues: CategoryID.allCases.map { ($0, scope) })
+        self.init(scopes: Dictionary(uniqueKeysWithValues: CategoryID.allCases.map { ($0, scope) }))
     }
 
     /// The scopes the app uses: each category may only touch its own folders.
@@ -143,22 +173,25 @@ public struct SafetyGuard: Sendable {
         guard let scope = scopes[category] else { throw SafetyError.outsideAllowedRoots(path) }
         if scope.filesOnly, isDirectory { throw SafetyError.notAFile(path) }
 
-        // Compare what is on disk, not how the path is spelled.
+        // Compare what is on disk, not how the path is spelled, against the roots as they were when the guard was built.
         let item = FileIdentity(status)
-        let roots = scope.roots.compactMap { FileIdentity.resolved($0.path) }
-        if roots.contains(item) { throw SafetyError.isRoot(path) }
+        let roots = snapshots[category] ?? []
+        if roots.contains(where: { $0.resolved == item }) { throw SafetyError.isRoot(path) }
+        let matching: [RootSnapshot]
         if scope.directChildOnly {
-            guard let parent = FileIdentity.resolved(url.deletingLastPathComponent().path), roots.contains(parent) else {
+            guard let parent = FileIdentity.resolved(url.deletingLastPathComponent().path) else {
                 throw SafetyError.outsideAllowedRoots(path)
             }
+            matching = roots.filter { $0.resolved == parent }
         } else {
             guard let real = PathInfo.realPath(path) else { throw SafetyError.missing(path) }
-            let inside = scope.roots.contains { root in
-                guard let realRoot = PathInfo.realPath(root.path) else { return false }
+            matching = roots.filter { root in
+                guard let realRoot = root.realPath else { return false }
                 return real.hasPrefix(realRoot.hasSuffix("/") ? realRoot : realRoot + "/")
             }
-            guard inside else { throw SafetyError.outsideAllowedRoots(path) }
         }
+        guard !matching.isEmpty else { throw SafetyError.outsideAllowedRoots(path) }
+        guard matching.contains(where: \.isUnchanged) else { throw SafetyError.rootChanged(path) }
         guard Self.isOnParentVolume(url) else { throw SafetyError.otherVolume(path) }
 
         if category == .tempFiles {
@@ -240,6 +273,8 @@ public enum WatchedFolders {
 
     /// False for:
     /// - links, missing folders, volume roots and folders on another volume than their parent;
+    /// - folders the current user does not own, and folders that are, or are inside, a world-writable or sticky
+    ///   folder such as `/private/tmp`, where other users can put things;
     /// - anything under `/System`, and anything under `~/Library` except inside a folder in `~/Library/Caches`;
     /// - `refusedSystemPaths` and `refusedHomeFolders`;
     /// - the home folder, a project folder, a temp folder, `~/.cache` or `~/Library/Caches`, or any folder containing one.
@@ -252,7 +287,10 @@ public enum WatchedFolders {
               SafetyGuard.isOnParentVolume(URL(fileURLWithPath: real)) else { return false }
         if (try? url.resourceValues(forKeys: [.isVolumeKey]))?.isVolume == true { return false }
 
-        let ancestors = PathInfo.selfAndAncestors(path)
+        let chain = PathInfo.selfAndAncestorStatuses(path)
+        guard let own = chain.first, own.st_uid == getuid(),
+              !chain.contains(where: { ($0.st_mode & (S_IWOTH | S_ISVTX)) != 0 }) else { return false }
+        let ancestors = chain.map(FileIdentity.init)
         if let system = FileIdentity.resolved("/System"), ancestors.contains(system) { return false }
         if let library = FileIdentity.resolved(home.appendingPathComponent("Library").path), ancestors.contains(library) {
             // Only folders inside a folder in ~/Library/Caches, never Caches itself.

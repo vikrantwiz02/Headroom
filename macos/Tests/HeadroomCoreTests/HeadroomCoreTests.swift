@@ -736,6 +736,87 @@ final class HeadroomCoreTests: XCTestCase {
         }
     }
 
+    // MARK: Review fixes 2: root snapshots, ownership, checks just before removal
+
+    func testGuardRefusesItemsWhoseRootBecameALinkAfterItWasBuilt() throws {
+        let root = try makeDir("R")
+        let item = try makeDir("R/x", bytes: 1024)
+        let guardrail = SafetyGuard(scopes: [.watchedFolders: Scope(roots: [root], directChildOnly: true)])
+        XCTAssertNoThrow(try guardrail.validate(item, category: .watchedFolders))
+
+        // The root is swapped for a link to the very same folder: the parent still matches, but the root changed.
+        let moved = sandbox.appendingPathComponent("R-moved")
+        try fm.moveItem(at: root, to: moved)
+        try fm.createSymbolicLink(at: root, withDestinationURL: moved)
+        XCTAssertThrowsError(try guardrail.validate(item, category: .watchedFolders)) {
+            XCTAssertEqual($0 as? SafetyError, .rootChanged(item.path))
+        }
+
+        // The root is replaced by another folder: nothing in it was ever in scope.
+        try fm.removeItem(at: root)
+        let replacement = try makeDir("R/x", bytes: 1024)
+        XCTAssertThrowsError(try guardrail.validate(replacement, category: .watchedFolders)) {
+            XCTAssertEqual($0 as? SafetyError, .outsideAllowedRoots(replacement.path))
+        }
+        XCTAssertTrue(fm.fileExists(atPath: moved.appendingPathComponent("x/blob.bin").path))
+    }
+
+    func testGuardRefusesARootThatIsALinkWhenBuilt() throws {
+        let real = try makeDir("real")
+        let item = try makeDir("real/x", bytes: 1024)
+        let link = sandbox.appendingPathComponent("link")
+        try fm.createSymbolicLink(at: link, withDestinationURL: real)
+        let guardrail = SafetyGuard(scopes: [.watchedFolders: Scope(roots: [link], directChildOnly: true)])
+        XCTAssertThrowsError(try guardrail.validate(link.appendingPathComponent("x"), category: .watchedFolders)) {
+            XCTAssertEqual($0 as? SafetyError, .rootChanged(link.appendingPathComponent("x").path))
+        }
+        XCTAssertTrue(fm.fileExists(atPath: item.path))
+    }
+
+    func testWatchedFoldersMustBeYoursAndNotOpenToOthers() throws {
+        let home = try makeDir("home")
+        let open = try makeDir("open")
+        try fm.setAttributes([.posixPermissions: 0o777], ofItemAtPath: open.path)
+        XCTAssertFalse(WatchedFolders.isAllowed(open, home: home), "world-writable")
+        XCTAssertFalse(WatchedFolders.isAllowed(try makeDir("open/inside"), home: home), "inside a world-writable folder")
+        let sticky = try makeDir("sticky")
+        let inside = try makeDir("sticky/inside")
+        try fm.setAttributes([.posixPermissions: 0o1755], ofItemAtPath: sticky.path)
+        XCTAssertFalse(WatchedFolders.isAllowed(inside, home: home), "inside a sticky folder")
+
+        let tag = UUID().uuidString
+        let inTmp = URL(fileURLWithPath: "/private/tmp/headroom-test-watch-\(tag)")
+        try fm.createDirectory(at: inTmp, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: inTmp) }
+        XCTAssertFalse(WatchedFolders.isAllowed(inTmp, home: home), "inside /private/tmp, which is sticky")
+
+        XCTAssertFalse(WatchedFolders.isAllowed(URL(fileURLWithPath: "/Library/Fonts"), home: home), "owned by another user")
+        XCTAssertTrue(WatchedFolders.isAllowed(try makeDir("mine"), home: home))
+    }
+
+    func testCleanerChecksEachItemAgainJustBeforeRemovingIt() throws {
+        let home = try makeDir("home")
+        let watched = try makeDir("watched")
+        try makeDir("watched/a", bytes: 6_000_000)
+        try makeDir("watched/b", bytes: 6_000_000)
+        let important = try makeDir("important", bytes: 1024)
+        let items = ScanPlan(projectRoots: [], watchedRoots: [watched], locations: Locations(home: home))
+            .scan([.watchedFolders])[0].items
+        XCTAssertEqual(items.map(\.name).sorted(), ["a", "b"])
+
+        // Between the scan and the click, b becomes a link to something that must not be removed.
+        let b = watched.appendingPathComponent("b")
+        try fm.removeItem(at: b)
+        try fm.createSymbolicLink(at: b, withDestinationURL: important)
+
+        let guardrail = SafetyGuard.standard(projectRoots: [], watchedRoots: [watched], locations: Locations(home: home))
+        let result = Cleaner(guardrail: guardrail).clean(items)
+        XCTAssertEqual(result.cleanedCount, 1)
+        XCTAssertEqual(result.failures, [SafetyError.symlink(b.path).description])
+        XCTAssertFalse(fm.fileExists(atPath: watched.appendingPathComponent("a").path))
+        XCTAssertTrue(fm.fileExists(atPath: important.appendingPathComponent("blob.bin").path))
+    }
+
     // MARK: Shared spec
 
     /// The same cases run in the Windows test suite, so both apps follow one set of rules.
