@@ -116,7 +116,10 @@ public sealed class AppState
     public IEnumerable<CategoryId> CategoriesIn(Tier tier) => Categories.All.Where(c => c.Tier() == tier);
 
     /// <summary>Folders to watch without the ones Headroom refuses, such as a dangerous folder edited into settings.json by hand.</summary>
-    public List<string> WatchedRoots => Settings.WatchedFolders.Where(p => WatchedFolders.IsAllowed(p)).ToList();
+    public List<string> WatchedRoots => Settings.WatchedFolders.Where(IsAllowedWatchedFolder).ToList();
+
+    /// <summary>False for a folder Headroom never watches; see <see cref="WatchedFolders.IsAllowed"/>.</summary>
+    public bool IsAllowedWatchedFolder(string path) => WatchedFolders.IsAllowed(path, projectRoots: Settings.ProjectRoots);
 
     /// <summary>Rebuildable items in one category go straight away; Review first, or several categories, asks first.</summary>
     public bool ShouldConfirm(IReadOnlyCollection<CleanableItem> items) =>
