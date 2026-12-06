@@ -67,7 +67,7 @@ Each category is in one of three groups:
 | Xcode build data | Rebuilt | `~/Library/Developer/Xcode/DerivedData` | (macOS only) | Recreated on the next Xcode build. |
 | Old temp files | Rebuilt | Your items of 1 MB or more in your temp folder and `/private/tmp` untouched for a day (Go leftovers, hidden items and Apple's are never touched) | Items in `%TEMP%` untouched for 7 days | Apps create new temp files when they need them. |
 | node_modules folders | Review first | `node_modules` in your project folders | Same | Run your package manager's install before working on that project again. |
-| Python environments | Review first | Folders with a `pyvenv.cfg` file (such as `venv` and `.venv`) in your project folders | Same | Create it again and reinstall its packages before working in that project. |
+| Python environments | Review first | venv and virtualenv folders (such as `venv` and `.venv`) in your project folders, recognised by their `pyvenv.cfg`, interpreter and `site-packages`; a folder that holds `.git` or project files such as `pyproject.toml` is never one | Same | Create it again and reinstall its packages before working in that project. |
 | App caches | Review first | Folders in `~/Library/Caches` (Apple's are never touched) | Cache folders in `%LOCALAPPDATA%` and `%APPDATA%`, such as browser and Electron caches (Windows' own and Store apps' are never touched) | Apps rebuild them. Apps that are open are marked, so you can quit them first. |
 | Tool caches | Review first | Folders in `~/.cache` | Folders in `%USERPROFILE%\.cache` | Tools download or rebuild them. |
 | Xcode archives | Review first | `~/Library/Developer/Xcode/Archives` | (macOS only) | You can no longer re-upload or symbolicate those builds. |
@@ -87,7 +87,7 @@ Every delete passes a guard first. An item is skipped, and you are told why, if 
 - Its name doesn't match its category (for example, a `node_modules` item that isn't named `node_modules`).
 - It is outside the folders its own category is allowed to touch. Each category has its own folders: a Downloads file can never be removed through the node_modules category.
 - It is one of the watched folders itself, rather than something inside it.
-- A Python environment no longer contains its `pyvenv.cfg` file, or that file is a link.
+- A Python environment no longer looks like one: its `pyvenv.cfg` (with a `home` line) is missing or is a link, its interpreter or `site-packages` folder is missing, or it holds `.git` or project files such as `pyproject.toml`.
 - On macOS, an old temp file belongs to another user, or was changed in the last day.
 - On Windows, an app cache belongs to Windows itself or to a Store app.
 
