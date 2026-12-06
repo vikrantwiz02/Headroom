@@ -88,12 +88,18 @@ public struct ScanPlan: Sendable {
     /// Every file or folder of 5 MB or more directly inside an allowed watched folder.
     /// A watched folder nested in another is never listed as an item, and nothing is listed twice.
     func scanWatchedFolders() -> CategoryScan {
-        let roots = watchedRoots.filter { WatchedFolders.isAllowed($0, home: locations.home) }
-        let rootPaths = Set(roots.map { $0.resolvingSymlinksInPath().standardizedFileURL.path })
-        var seen = Set<String>()
+        let roots = watchedRoots.filter {
+            WatchedFolders.isAllowed($0, home: locations.home, projectRoots: projectRoots,
+                                     tempFolders: [locations.temp, locations.sharedTemp])
+        }
+        let rootIdentities = Set(roots.compactMap { FileIdentity.resolved($0.path) })
+        var seen = Set<FileIdentity>()
         let items = roots
             .flatMap { ChildFolderScanner(category: .watchedFolders, parent: $0, includeFiles: true).scan().items }
-            .filter { !rootPaths.contains($0.url.resolvingSymlinksInPath().standardizedFileURL.path) && seen.insert($0.id).inserted }
+            .filter { item in
+                guard let identity = FileIdentity.of(item.url.path) else { return false }
+                return !rootIdentities.contains(identity) && seen.insert(identity).inserted
+            }
         return CategoryScan(id: .watchedFolders, items: items)
     }
 

@@ -556,6 +556,186 @@ final class HeadroomCoreTests: XCTestCase {
         XCTAssertEqual(ScanPlan.group(for: .tempFiles), [.tempFiles])
     }
 
+    // MARK: Review fixes: file identity, volumes, whole-tree age, environment contents, refusal list
+
+    /// Ages a folder, everything inside it, and the folder itself last.
+    func ageTree(_ url: URL, _ age: TimeInterval) throws {
+        let inside = fm.enumerator(at: url, includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? []
+        for child in inside.reversed() { try setAge(child, age) }
+        try setAge(url, age)
+    }
+
+    func testCleanerRemovesOldTempItemsInTheRealPrivateTmpAndKeepsRefusedOnes() throws {
+        let tag = UUID().uuidString
+        let shared = URL(fileURLWithPath: "/private/tmp")
+        let old = shared.appendingPathComponent("headroom-test-old-\(tag)")
+        let spelledTmp = URL(fileURLWithPath: "/tmp/headroom-test-tmp-\(tag)")
+        let fresh = shared.appendingPathComponent("headroom-test-fresh-\(tag)")
+        defer { for url in [old, spelledTmp, fresh] { try? fm.removeItem(at: url) } }
+        for url in [old, spelledTmp, fresh] {
+            try fm.createDirectory(at: url, withIntermediateDirectories: false)
+            try Data(repeating: 3, count: big).write(to: url.appendingPathComponent("blob.bin"))
+        }
+        try ageTree(old, 2 * day)
+        try ageTree(spelledTmp, 2 * day)
+
+        let scanned = TempFilesScanner(directories: [shared]).scan().items.filter { $0.name.hasSuffix(tag) }
+        XCTAssertEqual(Set(scanned.map(\.name)), [old.lastPathComponent, spelledTmp.lastPathComponent])
+
+        let guardrail = SafetyGuard.standard(projectRoots: [], locations: Locations(home: try makeDir("home")))
+        let items = [
+            try XCTUnwrap(scanned.first { $0.name == old.lastPathComponent }),
+            CleanableItem(category: .tempFiles, url: spelledTmp, name: "tmp spelling", bytes: 1),
+            CleanableItem(category: .tempFiles, url: fresh, name: "fresh", bytes: 1),
+        ]
+        let result = Cleaner(guardrail: guardrail).clean(items)
+        XCTAssertEqual(result.cleanedCount, 2, "\(result.failures)")
+        XCTAssertEqual(result.failures, [SafetyError.recentlyUsed(fresh.path).description])
+        XCTAssertFalse(fm.fileExists(atPath: old.path))
+        XCTAssertFalse(fm.fileExists(atPath: spelledTmp.path))
+        XCTAssertTrue(fm.fileExists(atPath: fresh.appendingPathComponent("blob.bin").path), "a refused item stays on disk")
+    }
+
+    func testTempItemWithARecentlyChangedDeepFileIsSkippedAndRefused() throws {
+        let temp = try makeDir("T")
+        let item = try makeOld("T/tmp.deep", bytes: big, age: 3 * day)
+        try makeDir("T/tmp.deep/a/b/c")
+        try ageTree(item, 3 * day)
+        let locations = Locations(home: try makeDir("home"), temp: temp, sharedTemp: try makeDir("S"))
+        let guardrail = SafetyGuard.standard(projectRoots: [], locations: locations)
+        XCTAssertEqual(TempFilesScanner(directories: [temp]).scan().items.count, 1)
+        XCTAssertNoThrow(try guardrail.validate(item, category: .tempFiles))
+
+        // Something deep inside is written to: the item is in use again.
+        try Data(repeating: 1, count: 10).write(to: item.appendingPathComponent("a/b/c/log.txt"))
+        try setAge(item.appendingPathComponent("a/b/c"), 3 * day)
+        XCTAssertTrue(TempFilesScanner(directories: [temp]).scan().items.isEmpty)
+        XCTAssertThrowsError(try guardrail.validate(item, category: .tempFiles)) {
+            XCTAssertEqual($0 as? SafetyError, .recentlyUsed(item.path))
+        }
+    }
+
+    func testTempTreeWalkGivesUpAtItsLimit() throws {
+        let item = try makeDir("T/tmp.many")
+        for i in 0..<10 { _ = try makeFile("T/tmp.many/f\(i)") }
+        try ageTree(item, 3 * day)
+        XCTAssertNotNil(TempFilesScanner.lastTouched(item))
+        XCTAssertNil(TempFilesScanner.lastTouched(item, limit: 5), "too big to check means in use")
+    }
+
+    func testItemsOnAnotherVolumeAreRefused() throws {
+        let data = URL(fileURLWithPath: "/System/Volumes/Data")
+        try XCTSkipUnless(fm.fileExists(atPath: data.path), "needs the macOS Data volume")
+        XCTAssertFalse(SafetyGuard.isOnParentVolume(data), "a volume of the same volume group")
+        let vm = URL(fileURLWithPath: "/System/Volumes/VM")
+        if fm.fileExists(atPath: vm.path) { XCTAssertFalse(SafetyGuard.isOnParentVolume(vm), "a volume with its own device") }
+        XCTAssertFalse(SafetyGuard.isOnParentVolume(URL(fileURLWithPath: "/")))
+        XCTAssertTrue(SafetyGuard.isOnParentVolume(try makeDir("plain")))
+        let guardrail = SafetyGuard(scopes: [.watchedFolders: Scope(roots: [URL(fileURLWithPath: "/System/Volumes")],
+                                                                    directChildOnly: true)])
+        XCTAssertThrowsError(try guardrail.validate(data, category: .watchedFolders)) {
+            XCTAssertEqual($0 as? SafetyError, .otherVolume(data.path))
+        }
+    }
+
+    func testVenvCreatedInAProjectRootIsNotAnEnvironment() throws {
+        // `python -m venv .` in a project: the layout is there, but so is the project.
+        let project = try makeVenv("proj")
+        _ = try makeFile("proj/requirements.txt")
+        _ = try makeFile("proj/app.py")
+        XCTAssertFalse(SafetyGuard.isPythonEnvironment(project))
+        XCTAssertTrue(ProjectScanner(roots: [sandbox]).scan().pythonEnvs.items.isEmpty)
+        XCTAssertThrowsError(try SafetyGuard(allowedRoots: [sandbox]).validate(project, category: .pythonEnvs)) {
+            XCTAssertEqual($0 as? SafetyError, .unexpectedName(project.path))
+        }
+    }
+
+    func testEnvironmentTopLevelMayHoldOnlyKnownEntries() throws {
+        let env = try makeVenv("a/.venv")
+        for folder in ["lib64", "include", "share", "etc"] { try makeDir("a/.venv/\(folder)") }
+        for file in [".gitignore", "CACHEDIR.TAG"] { _ = try makeFile("a/.venv/\(file)") }
+        XCTAssertTrue(SafetyGuard.isPythonEnvironment(env))
+        _ = try makeFile("a/.venv/README.md")
+        XCTAssertFalse(SafetyGuard.isPythonEnvironment(env))
+    }
+
+    func testWatchedFoldersSeeThroughPathSpellings() throws {
+        let home = try makeDir("home")
+        let documents = try makeDir("home/Documents")
+        try makeDir("home/x")
+        XCTAssertFalse(WatchedFolders.isAllowed(URL(fileURLWithPath: home.path + "/"), home: home), "trailing slash")
+        XCTAssertFalse(WatchedFolders.isAllowed(URL(fileURLWithPath: documents.path + "/.."), home: home), "Documents/..")
+        XCTAssertFalse(WatchedFolders.isAllowed(URL(fileURLWithPath: home.path + "/x/.."), home: home), "x/..")
+        XCTAssertFalse(WatchedFolders.isAllowed(URL(fileURLWithPath: documents.path.uppercased()), home: home), "letter case")
+        let linkToHome = sandbox.appendingPathComponent("link-to-home")
+        try fm.createSymbolicLink(at: linkToHome, withDestinationURL: home)
+        XCTAssertFalse(WatchedFolders.isAllowed(linkToHome, home: home), "a link to home")
+        XCTAssertFalse(WatchedFolders.isAllowed(linkToHome.appendingPathComponent("Documents"), home: home), "through a linked parent")
+        XCTAssertTrue(WatchedFolders.isAllowed(linkToHome.appendingPathComponent("x"), home: home), "an ordinary folder through a link")
+
+        let realHome = URL(fileURLWithPath: NSHomeDirectory())
+        let firmlinked = URL(fileURLWithPath: "/System/Volumes/Data" + realHome.path)
+        if fm.fileExists(atPath: firmlinked.path) {
+            XCTAssertFalse(WatchedFolders.isAllowed(firmlinked), "home through the Data volume")
+            XCTAssertFalse(WatchedFolders.isAllowed(firmlinked.appendingPathComponent("Documents")), "Documents through the Data volume")
+            XCTAssertFalse(WatchedFolders.isAllowed(URL(fileURLWithPath: "/System/Volumes/Data/Users")), "/Users through the Data volume")
+        }
+    }
+
+    func testWatchedFoldersRefusePersonalCategoryAndProjectFolders() throws {
+        let home = try makeDir("home")
+        for name in ["Pictures", "Music", "Movies", "Public", "Library", "Library/Caches", "Library/Application Support",
+                     "Library/Mobile Documents", "Library/Caches", ".cache"] {
+            XCTAssertFalse(WatchedFolders.isAllowed(try makeDir("home/\(name)"), home: home), name)
+        }
+        XCTAssertTrue(WatchedFolders.isAllowed(try makeDir("home/Library/Caches/com.example.tool"), home: home))
+        XCTAssertTrue(WatchedFolders.isAllowed(try makeDir("home/Library/Caches/com.example.tool/runs"), home: home))
+        XCTAssertTrue(WatchedFolders.isAllowed(try makeDir("home/.cache/tool"), home: home))
+
+        let temp = URL(fileURLWithPath: NSTemporaryDirectory())
+        for url in [temp, temp.deletingLastPathComponent(), URL(fileURLWithPath: "/private/tmp"), URL(fileURLWithPath: "/tmp"),
+                    URL(fileURLWithPath: "/private/var/folders")] {
+            XCTAssertFalse(WatchedFolders.isAllowed(url, home: home), url.path)
+        }
+        for path in ["/opt", "/opt/homebrew", "/usr/local", "/Volumes", "/System/Volumes", "/System/Library", "/Library/Caches"] {
+            XCTAssertFalse(WatchedFolders.isAllowed(URL(fileURLWithPath: path), home: home), path)
+        }
+
+        let projects = try makeDir("projects")
+        let app = try makeDir("projects/app")
+        XCTAssertFalse(WatchedFolders.isAllowed(projects, home: home, projectRoots: [app]), "contains a project folder")
+        XCTAssertFalse(WatchedFolders.isAllowed(app, home: home, projectRoots: [app]), "is a project folder")
+        XCTAssertTrue(WatchedFolders.isAllowed(try makeDir("projects/app/.build-cache"), home: home, projectRoots: [app]))
+        let child = try makeDir("projects/app/src", bytes: 1024)
+        let guardrail = SafetyGuard.standard(projectRoots: [app], watchedRoots: [app], locations: Locations(home: home))
+        XCTAssertThrowsError(try guardrail.validate(child, category: .watchedFolders))
+        XCTAssertFalse(WatchedFolders.isAllowed(sandbox.appendingPathComponent("missing"), home: home), "a missing folder")
+    }
+
+    func testGuardRefusesDotAndDotDotItems() throws {
+        let watched = try makeDir("watched/sub")
+        let guardrail = SafetyGuard.standard(projectRoots: [], watchedRoots: [watched], locations: Locations(home: try makeDir("home")))
+        for name in ["..", "."] {
+            let url = URL(fileURLWithPath: watched.path + "/" + name)
+            XCTAssertThrowsError(try guardrail.validate(url, category: .watchedFolders), name) {
+                XCTAssertEqual($0 as? SafetyError, .unexpectedName(url.path))
+            }
+        }
+        XCTAssertTrue(fm.fileExists(atPath: watched.path))
+    }
+
+    func testNestedWatchedFolderIsNeverAnItem() throws {
+        let home = try makeDir("home")
+        let outer = try makeDir("outer")
+        let inner = try makeDir("outer/inner", bytes: 6_000_000)
+        let plan = ScanPlan(projectRoots: [], watchedRoots: [outer, inner], locations: Locations(home: home))
+        XCTAssertEqual(plan.scan([.watchedFolders])[0].items.map(\.name), ["blob.bin"])
+        let guardrail = SafetyGuard.standard(projectRoots: [], watchedRoots: [outer, inner], locations: Locations(home: home))
+        XCTAssertThrowsError(try guardrail.validate(inner, category: .watchedFolders)) {
+            XCTAssertEqual($0 as? SafetyError, .isRoot(inner.path))
+        }
+    }
+
     // MARK: Shared spec
 
     /// The same cases run in the Windows test suite, so both apps follow one set of rules.

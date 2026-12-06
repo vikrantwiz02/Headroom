@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public enum SafetyError: Error, Equatable, CustomStringConvertible {
@@ -9,6 +10,7 @@ public enum SafetyError: Error, Equatable, CustomStringConvertible {
     case notAFile(String)
     case notOwned(String)
     case recentlyUsed(String)
+    case otherVolume(String)
 
     public var description: String {
         switch self {
@@ -20,11 +22,13 @@ public enum SafetyError: Error, Equatable, CustomStringConvertible {
         case .notAFile(let p): "\(p) is a folder, and only files are cleaned here, so it was skipped."
         case .notOwned(let p): "\(p) belongs to another user, so it was skipped."
         case .recentlyUsed(let p): "\(p) changed in the last day and may still be in use, so it was skipped."
+        case .otherVolume(let p): "\(p) is a disk of its own or on another disk, so it was skipped."
         }
     }
 }
 
-/// Where items of one category may live.
+/// Where items of one category may live. Roots are kept as given and compared by file identity,
+/// so `/tmp`, `/private/tmp` and `/System/Volumes/Data/...` spellings all match.
 public struct Scope: Sendable {
     public let roots: [URL]
     /// Items must sit directly inside one of the roots, not deeper.
@@ -32,7 +36,7 @@ public struct Scope: Sendable {
     public let filesOnly: Bool
 
     public init(roots: [URL], directChildOnly: Bool = false, filesOnly: Bool = false) {
-        self.roots = roots.map { $0.resolvingSymlinksInPath().standardizedFileURL }
+        self.roots = roots
         self.directChildOnly = directChildOnly
         self.filesOnly = filesOnly
     }
@@ -78,7 +82,10 @@ public struct SafetyGuard: Sendable {
     /// The scopes the app uses: each category may only touch its own folders.
     /// Watched folders that `WatchedFolders.isAllowed` refuses are left out.
     public static func standard(projectRoots: [URL], watchedRoots: [URL] = [], locations: Locations = Locations()) -> SafetyGuard {
-        let watched = watchedRoots.filter { WatchedFolders.isAllowed($0, home: locations.home) }
+        let watched = watchedRoots.filter {
+            WatchedFolders.isAllowed($0, home: locations.home, projectRoots: projectRoots,
+                                     tempFolders: [locations.temp, locations.sharedTemp])
+        }
         return SafetyGuard(scopes: [
             .goTemp: Scope(roots: [locations.temp], directChildOnly: true),
             .tempFiles: Scope(roots: [locations.temp, locations.sharedTemp], directChildOnly: true),
@@ -123,42 +130,71 @@ public struct SafetyGuard: Sendable {
 
     public func validate(_ url: URL, category: CategoryID) throws {
         let path = url.path
-        guard let values = try? url.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey]) else {
-            throw SafetyError.missing(path)
-        }
-        if values.isSymbolicLink == true { throw SafetyError.symlink(path) }
-        guard Self.nameMatches(url.lastPathComponent, category: category) else { throw SafetyError.unexpectedName(path) }
-        if category == .pythonEnvs, values.isDirectory != true || !Self.isPythonEnvironment(url) {
+        var status = stat()
+        guard lstat(path, &status) == 0 else { throw SafetyError.missing(path) }
+        if (status.st_mode & S_IFMT) == S_IFLNK { throw SafetyError.symlink(path) }
+        let isDirectory = (status.st_mode & S_IFMT) == S_IFDIR
+        let name = url.lastPathComponent
+        // `.` and `..` name another folder (for `..`, the one holding the root), never an item.
+        guard name != ".", name != "..", Self.nameMatches(name, category: category) else { throw SafetyError.unexpectedName(path) }
+        if category == .pythonEnvs, !isDirectory || !Self.isPythonEnvironment(url) {
             throw SafetyError.unexpectedName(path)
         }
         guard let scope = scopes[category] else { throw SafetyError.outsideAllowedRoots(path) }
-        if scope.filesOnly, values.isDirectory == true { throw SafetyError.notAFile(path) }
+        if scope.filesOnly, isDirectory { throw SafetyError.notAFile(path) }
 
-        let resolved = url.resolvingSymlinksInPath().standardizedFileURL
-        if scope.roots.contains(where: { $0.path == resolved.path }) { throw SafetyError.isRoot(path) }
-        let inside = scope.roots.contains { root in
-            if scope.directChildOnly { return resolved.deletingLastPathComponent().path == root.path }
-            return resolved.path.hasPrefix(root.path.hasSuffix("/") ? root.path : root.path + "/")
+        // Compare what is on disk, not how the path is spelled.
+        let item = FileIdentity(status)
+        let roots = scope.roots.compactMap { FileIdentity.resolved($0.path) }
+        if roots.contains(item) { throw SafetyError.isRoot(path) }
+        if scope.directChildOnly {
+            guard let parent = FileIdentity.resolved(url.deletingLastPathComponent().path), roots.contains(parent) else {
+                throw SafetyError.outsideAllowedRoots(path)
+            }
+        } else {
+            guard let real = PathInfo.realPath(path) else { throw SafetyError.missing(path) }
+            let inside = scope.roots.contains { root in
+                guard let realRoot = PathInfo.realPath(root.path) else { return false }
+                return real.hasPrefix(realRoot.hasSuffix("/") ? realRoot : realRoot + "/")
+            }
+            guard inside else { throw SafetyError.outsideAllowedRoots(path) }
         }
-        guard inside else { throw SafetyError.outsideAllowedRoots(path) }
+        guard Self.isOnParentVolume(url) else { throw SafetyError.otherVolume(path) }
 
         if category == .tempFiles {
             // /private/tmp is shared, and the scan may be older than the click: check owner and age again.
-            guard ownerAccountID(url) == getuid() else { throw SafetyError.notOwned(path) }
-            guard let touched = TempFilesScanner.lastTouched(url),
-                  Date().timeIntervalSince(touched) >= TempFilesScanner.defaultMinimumAge else {
+            guard status.st_uid == getuid() else { throw SafetyError.notOwned(path) }
+            let cutoff = Date().addingTimeInterval(-TempFilesScanner.defaultMinimumAge)
+            guard let touched = TempFilesScanner.lastTouched(url, newerThan: cutoff), touched <= cutoff else {
                 throw SafetyError.recentlyUsed(path)
             }
         }
+    }
+
+    /// False for a volume root (a disk, disk image or share mounted there) and for anything on another volume
+    /// than the folder holding it, so removing an item never reaches into a mounted volume.
+    /// Both checks are needed: the volumes of one APFS volume group (such as `/System/Volumes/Data`) share a device.
+    public static func isOnParentVolume(_ url: URL) -> Bool {
+        guard let item = FileIdentity.of(url.path),
+              let parent = FileIdentity.resolved(url.deletingLastPathComponent().path),
+              item.device == parent.device, item != parent else { return false }
+        let fresh = URL(fileURLWithPath: url.path)
+        return (try? fresh.resourceValues(forKeys: [.isVolumeKey]))?.isVolume == false
     }
 
     /// Files or folders that make a folder a repository or a project, never a Python environment.
     public static let projectMarkers = [".git", ".hg", ".svn", "pyproject.toml", "setup.py", "setup.cfg",
                                         "package.json", "Cargo.toml", "go.mod"]
 
+    /// Everything a venv or virtualenv may hold at its top level. Anything else means it is not one.
+    public static let pythonEnvironmentEntries: Set<String> = ["bin", "lib", "lib64", "include", "share", "etc",
+                                                               "Scripts", "Lib", "Include", "pyvenv.cfg",
+                                                               ".gitignore", "CACHEDIR.TAG"]
+
     /// True only for a real venv or virtualenv, so a project with a stray pyvenv.cfg is never offered or removed:
     /// a regular-file `pyvenv.cfg` (not a link) with a `home` key, `bin/python` or `bin/python3`,
-    /// a `lib/python*/site-packages` folder, and none of `projectMarkers`. Links inside are never followed.
+    /// a `lib/python*/site-packages` folder, nothing at the top level outside `pythonEnvironmentEntries`,
+    /// and none of `projectMarkers`. Links inside are never followed.
     public static func isPythonEnvironment(_ url: URL) -> Bool {
         // attributesOfItem does not follow a link in the last path component, so each level is checked on its own.
         func type(_ relative: String) -> FileAttributeType? {
@@ -173,6 +209,8 @@ public struct SafetyGuard: Sendable {
                   $0.hasPrefix("python") && type("lib/\($0)") == .typeDirectory
                       && type("lib/\($0)/site-packages") == .typeDirectory
               }) else { return false }
+        guard let entries = try? FileManager.default.contentsOfDirectory(atPath: url.path),
+              entries.allSatisfy(pythonEnvironmentEntries.contains) else { return false }
         return !projectMarkers.contains { type($0) != nil }
     }
 
@@ -189,39 +227,45 @@ public struct SafetyGuard: Sendable {
 }
 
 /// Folders the user asks Headroom to watch. Every big item directly inside one may be removed,
-/// so folders that would be dangerous to empty item by item are refused.
+/// so folders that would be dangerous to empty item by item are refused. Folders are compared by
+/// file identity, so no spelling of a path (links, firmlinks, `..`, letter case) gets past the check.
 public enum WatchedFolders {
-    /// System folders that are never watched (compared after resolving links, so `/etc` means `/private/etc`).
-    static let refusedSystemPaths = ["/System", "/Library", "/Applications", "/Users", "/usr", "/bin", "/private",
-                                     "/sbin", "/etc", "/var", "/opt", "/Volumes", "/cores", "/dev"]
+    /// System and shared folders that are never watched.
+    static let refusedSystemPaths = ["/", "/System", "/Library", "/Applications", "/Users", "/usr", "/bin", "/sbin",
+                                     "/private", "/etc", "/var", "/private/var", "/private/etc", "/private/var/folders",
+                                     "/opt", "/opt/homebrew", "/usr/local", "/Volumes", "/cores", "/dev", "/Library/Caches"]
     /// Folders in the home folder that are never watched.
-    static let refusedHomeFolders = ["Documents", "Desktop", "Downloads", "Library"]
+    static let refusedHomeFolders = ["Documents", "Desktop", "Downloads", "Pictures", "Music", "Movies", "Public",
+                                     "Library", "Library/Caches", ".cache"]
 
-    /// False for the file system root, any volume root, the home folder, any folder that contains it,
-    /// system folders, the home folder's Documents, Desktop, Downloads and Library, and links.
-    public static func isAllowed(_ url: URL, home: URL = FileManager.default.homeDirectoryForCurrentUser) -> Bool {
-        guard url.isFileURL, !url.path.isEmpty else { return false }
+    /// False for:
+    /// - links, missing folders, volume roots and folders on another volume than their parent;
+    /// - anything under `/System`, and anything under `~/Library` except inside a folder in `~/Library/Caches`;
+    /// - `refusedSystemPaths` and `refusedHomeFolders`;
+    /// - the home folder, a project folder, a temp folder, `~/.cache` or `~/Library/Caches`, or any folder containing one.
+    public static func isAllowed(_ url: URL, home: URL = FileManager.default.homeDirectoryForCurrentUser,
+                                 projectRoots: [URL] = [], tempFolders: [URL] = TempFilesScanner.defaultDirectories) -> Bool {
+        let path = url.path
         // A link is never followed.
-        if let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
-           attributes[.type] as? FileAttributeType == .typeSymbolicLink { return false }
+        guard url.isFileURL, !path.isEmpty, !PathInfo.isSymbolicLink(path), PathInfo.isDirectory(path),
+              let candidate = FileIdentity.resolved(path), let real = PathInfo.realPath(path),
+              SafetyGuard.isOnParentVolume(URL(fileURLWithPath: real)) else { return false }
         if (try? url.resourceValues(forKeys: [.isVolumeKey]))?.isVolume == true { return false }
 
-        let path = canonical(url)
-        let homePath = canonical(home)
-        if path == "/" || path == homePath || homePath.hasPrefix(path + "/") { return false }
-        let refused = refusedSystemPaths.map { canonical(URL(fileURLWithPath: $0)) }
-            + refusedHomeFolders.map { canonical(home.appendingPathComponent($0)) }
-        return !refused.contains(path)
-    }
-
-    /// Absolute path with links resolved where it exists, lower-cased because the disk is usually case-insensitive.
-    static func canonical(_ url: URL) -> String {
-        var path = url.standardizedFileURL.path
-        if let resolved = realpath(path, nil) {
-            path = String(cString: resolved)
-            free(resolved)
+        let ancestors = PathInfo.selfAndAncestors(path)
+        if let system = FileIdentity.resolved("/System"), ancestors.contains(system) { return false }
+        if let library = FileIdentity.resolved(home.appendingPathComponent("Library").path), ancestors.contains(library) {
+            // Only folders inside a folder in ~/Library/Caches, never Caches itself.
+            guard let caches = FileIdentity.resolved(home.appendingPathComponent("Library/Caches").path),
+                  ancestors.dropFirst().contains(caches), ancestors.first != caches else { return false }
         }
-        if path.count > 1, path.hasSuffix("/") { path.removeLast() }
-        return path.lowercased()
+
+        let refused = (refusedSystemPaths + refusedHomeFolders.map { home.appendingPathComponent($0).path })
+            .compactMap(FileIdentity.resolved)
+        if refused.contains(candidate) { return false }
+
+        let protected = [home, home.appendingPathComponent(".cache"), home.appendingPathComponent("Library/Caches")]
+            + projectRoots + tempFolders
+        return !protected.contains { PathInfo.selfAndAncestors($0.path).contains(candidate) }
     }
 }

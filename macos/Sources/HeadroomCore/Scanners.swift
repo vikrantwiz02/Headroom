@@ -66,14 +66,16 @@ public struct TempFilesScanner: Sendable {
     }
 
     public func scan(now: Date = Date()) -> CategoryScan {
-        var seenDirectories = Set<String>()
+        var seenDirectories = Set<FileIdentity>()
         var items: [CleanableItem] = []
-        for directory in directories where seenDirectories.insert(directory.resolvingSymlinksInPath().path).inserted {
+        for directory in directories {
+            guard let identity = FileIdentity.resolved(directory.path), seenDirectories.insert(identity).inserted else { continue }
             let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
             for name in names where SafetyGuard.nameMatches(name, category: .tempFiles) {
                 let url = directory.appendingPathComponent(name)
-                guard isDirectory(url) || isRegularFile(url), ownerAccountID(url) == ownerID,
-                      let touched = Self.lastTouched(url), now.timeIntervalSince(touched) >= minimumAge else { continue }
+                guard isDirectory(url) || isRegularFile(url), ownerAccountID(url) == ownerID, SafetyGuard.isOnParentVolume(url),
+                      let touched = Self.lastTouched(url, newerThan: now.addingTimeInterval(-minimumAge)),
+                      now.timeIntervalSince(touched) >= minimumAge else { continue }
                 let bytes = DirectorySize.allocatedBytes(of: url)
                 guard bytes >= minimumBytes else { continue }
                 items.append(CleanableItem(category: .tempFiles, url: url, name: name, detail: url.path,
@@ -83,14 +85,11 @@ public struct TempFilesScanner: Sendable {
         return CategoryScan(id: .tempFiles, items: items)
     }
 
-    /// Newest modification of the item and, for a folder, of everything directly inside it.
-    /// Nil when that cannot be read, so the item is left alone.
-    public static func lastTouched(_ url: URL) -> Date? {
-        guard let own = modificationDate(url) else { return nil }
-        guard isDirectory(url) else { return own }
-        guard let children = try? FileManager.default.contentsOfDirectory(
-            at: url, includingPropertiesForKeys: [.contentModificationDateKey]) else { return nil }
-        return ([own] + children.compactMap(modificationDate)).max()
+    /// Newest modification anywhere in the item, however deep. Nil when that cannot be read in full, when part of it
+    /// is another volume, or when it holds more than `limit` entries, so the item is treated as in use and left alone.
+    /// With `newerThan`, the walk stops at the first change after that date, which is enough to know the item is in use.
+    public static func lastTouched(_ url: URL, limit: Int = 100_000, newerThan: Date? = nil) -> Date? {
+        DirectorySize.newestModification(under: url, limit: limit, stopAfter: newerThan)
     }
 }
 
@@ -193,6 +192,7 @@ public struct ProjectScanner: Sendable {
                 switch name {
                 case ".next":
                     walker.skipDescendants()
+                    guard SafetyGuard.isOnParentVolume(url) else { continue }
                     let modified = values?.contentModificationDate
                     if let modified, now.timeIntervalSince(modified) < nextMinimumAge { continue }
                     nextItems.append(CleanableItem(category: .nextBuild, url: url, name: project.lastPathComponent,
@@ -200,6 +200,7 @@ public struct ProjectScanner: Sendable {
                                                    lastUsed: modified))
                 case "node_modules":
                     walker.skipDescendants()
+                    guard SafetyGuard.isOnParentVolume(url) else { continue }
                     let dates = [values?.contentModificationDate] + Self.lockfiles.map {
                         modificationDate(project.appendingPathComponent($0))
                     }
@@ -211,6 +212,7 @@ public struct ProjectScanner: Sendable {
                         walker.skipDescendants()
                     } else if SafetyGuard.isPythonEnvironment(url) {
                         walker.skipDescendants()
+                        guard SafetyGuard.isOnParentVolume(url) else { continue }
                         envItems.append(CleanableItem(category: .pythonEnvs, url: url,
                                                       name: "\(name) in \(project.lastPathComponent)",
                                                       detail: url.path, bytes: DirectorySize.allocatedBytes(of: url),
@@ -279,7 +281,7 @@ public struct ChildFolderScanner: Sendable {
         let items: [CleanableItem] = names.compactMap { name in
             guard SafetyGuard.nameMatches(name, category: category) else { return nil }
             let url = parent.appendingPathComponent(name)
-            guard isDirectory(url) || (includeFiles && isRegularFile(url)) else { return nil }
+            guard isDirectory(url) || (includeFiles && isRegularFile(url)), SafetyGuard.isOnParentVolume(url) else { return nil }
             let bytes = DirectorySize.allocatedBytes(of: url)
             guard bytes >= minimumBytes else { return nil }
             return CleanableItem(category: category, url: url, name: Self.displayName(name, category: category),
