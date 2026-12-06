@@ -130,10 +130,13 @@ public sealed class PackageCacheScanner(ToolLocator tools)
     }
 }
 
-/// <summary>Entries in the temp folder nobody has touched for a while.</summary>
+/// <summary>Entries in the temp folder in which nothing has changed for a while, however deep.</summary>
 public sealed class TempFilesScanner(string tempDirectory, TimeSpan? minimumAge = null, long minimumBytes = 1_000_000)
 {
-    readonly TimeSpan _minimumAge = minimumAge ?? TimeSpan.FromDays(7);
+    /// <summary>How long nothing in an item may have changed.</summary>
+    public static readonly TimeSpan DefaultMinimumAge = TimeSpan.FromDays(7);
+
+    readonly TimeSpan _minimumAge = minimumAge ?? DefaultMinimumAge;
 
     public CategoryScan Scan(DateTime? now = null)
     {
@@ -149,12 +152,39 @@ public sealed class TempFilesScanner(string tempDirectory, TimeSpan? minimumAge 
                 if (attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
             }
             catch { continue; }
-            var used = Directory.Exists(path) ? Fs.LastUsed(path) : Fs.Modified(path);
+            var used = LastTouched(path, at - _minimumAge);
             if (used is not { } u || at - u < _minimumAge) continue;
             var bytes = DirectorySize.Of(path);
             if (bytes >= minimumBytes) items.Add(new CleanableItem(CategoryId.TempFiles, path, name, path, bytes, used));
         }
         return new CategoryScan(CategoryId.TempFiles, items);
+    }
+
+    /// <summary>
+    /// Newest change anywhere in the item, however deep. Null when it cannot be read in full, holds a link or junction,
+    /// or has more than <paramref name="limit"/> entries, so the item is treated as in use. With
+    /// <paramref name="stopAfter"/>, the first change after that time is returned straight away.
+    /// </summary>
+    public static DateTime? LastTouched(string path, DateTime? stopAfter = null, int limit = 100_000)
+    {
+        try
+        {
+            if (File.Exists(path)) return File.GetLastWriteTime(path);
+            var folder = new DirectoryInfo(path);
+            if (!folder.Exists) return null;
+            var newest = folder.LastWriteTime;
+            if (newest > stopAfter) return newest;
+            var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = false, AttributesToSkip = 0 };
+            var count = 0;
+            foreach (var entry in folder.EnumerateFileSystemInfos("*", options))
+            {
+                if (++count > limit || RealPath.IsLink(entry)) return null;
+                if (entry.LastWriteTime > newest) newest = entry.LastWriteTime;
+                if (newest > stopAfter) return newest;
+            }
+            return newest;
+        }
+        catch { return null; }
     }
 }
 

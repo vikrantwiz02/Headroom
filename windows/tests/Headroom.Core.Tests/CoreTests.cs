@@ -494,6 +494,270 @@ public sealed class CoreTests : IDisposable
         Assert.True(ScanPlan.GroupFor(CategoryId.PythonEnvs).SequenceEqual(new[] { CategoryId.NextBuild, CategoryId.NodeModules, CategoryId.PythonEnvs }));
     }
 
+    // Review fixes: final paths and identities, whole-tree age, environment contents, refusal list, root snapshots
+
+    static void AgeTree(string path, TimeSpan age)
+    {
+        var when = DateTime.Now - age;
+        foreach (var file in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories)) File.SetLastWriteTime(file, when);
+        foreach (var dir in Directory.EnumerateDirectories(path, "*", SearchOption.AllDirectories).Reverse()) Directory.SetLastWriteTime(dir, when);
+        Directory.SetLastWriteTime(path, when);
+    }
+
+    [Fact]
+    public void RealPathHelpers()
+    {
+        Assert.Equal(@"C:\Users\me", RealPath.StripPrefix(@"\\?\C:\Users\me"));
+        Assert.Equal(@"\\server\share\x", RealPath.StripPrefix(@"\\?\UNC\server\share\x"));
+        Assert.Equal(@"C:\a", RealPath.StripPrefix(@"C:\a"));
+        Assert.Null(RealPath.Of(Path.Combine(_sandbox, "missing")));
+        Assert.Null(RealPath.IdentityOf(Path.Combine(_sandbox, "missing")));
+        var dir = MakeDir("dir");
+        Assert.Equal(RealPath.IdentityOf(dir), RealPath.IdentityOf(Path.Combine(dir, ".")));
+        Assert.True(RealPath.IsSameOrInside(Path.Combine(dir, "x"), dir, StringComparison.Ordinal));
+        Assert.False(RealPath.IsSameOrInside(dir + "x", dir, StringComparison.Ordinal));
+        if (OperatingSystem.IsWindows())
+        {
+            var link = Path.Combine(_sandbox, "link");
+            Directory.CreateSymbolicLink(link, dir);
+            MakeDir("dir/x");
+            Assert.Equal(RealPath.Of(Path.Combine(dir, "x")), RealPath.Of(Path.Combine(link, "x")));
+            Assert.Equal(RealPath.IdentityOf(dir), RealPath.IdentityOf(link));
+            Assert.NotEqual(RealPath.IdentityOf(link), RealPath.IdentityOf(link, followLinks: false));
+            Assert.DoesNotContain("~", RealPath.Of(_sandbox)!); // short names are expanded
+        }
+    }
+
+    [Fact]
+    public void CleanerRemovesOldTempItemsInTheRealTempFolderAndKeepsRefusedOnes()
+    {
+        var tag = Guid.NewGuid().ToString("N");
+        var temp = Path.GetTempPath();
+        var old = Path.Combine(temp, "headroom-test-old-" + tag);
+        var fresh = Path.Combine(temp, "headroom-test-fresh-" + tag);
+        try
+        {
+            foreach (var dir in new[] { old, fresh })
+            {
+                Directory.CreateDirectory(dir);
+                File.WriteAllBytes(Path.Combine(dir, "blob.bin"), new byte[2_000_000]);
+            }
+            AgeTree(old, TimeSpan.FromDays(10));
+            var scanned = new TempFilesScanner(temp).Scan().Items.Where(i => i.Name.EndsWith(tag, StringComparison.Ordinal)).ToList();
+            var item = Assert.Single(scanned);
+            Assert.Equal(Path.GetFileName(old), item.Name);
+
+            var guard = SafetyGuard.Standard([], new Locations(home: MakeDir("home")));
+            var result = new Cleaner(guard, new FakeBin()).Clean([item, new CleanableItem(CategoryId.TempFiles, fresh, "fresh", null, 1, null)]);
+            Assert.Equal(1, result.CleanedCount);
+            Assert.Single(result.Failures);
+            Assert.False(Directory.Exists(old));
+            Assert.True(File.Exists(Path.Combine(fresh, "blob.bin"))); // a refused item stays on disk
+        }
+        finally
+        {
+            foreach (var dir in new[] { old, fresh }) try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void TempItemWithARecentlyChangedDeepFileIsSkippedAndRefused()
+    {
+        var temp = MakeDir("T");
+        var item = MakeDir("T/tmp.deep", 2_000_000);
+        MakeDir("T/tmp.deep/a/b/c");
+        AgeTree(item, TimeSpan.FromDays(10));
+        var guard = SafetyGuard.Standard([], new Locations(home: MakeDir("home"), temp: temp));
+        Assert.Single(new TempFilesScanner(temp).Scan().Items);
+        guard.Validate(item, CategoryId.TempFiles);
+
+        // Something deep inside is written to: the item is in use again.
+        File.WriteAllText(Path.Combine(item, "a", "b", "c", "log.txt"), "x");
+        Directory.SetLastWriteTime(Path.Combine(item, "a", "b", "c"), DateTime.Now.AddDays(-10));
+        Assert.Empty(new TempFilesScanner(temp).Scan().Items);
+        Assert.Equal(SafetyProblem.RecentlyUsed, Assert.Throws<SafetyException>(() => guard.Validate(item, CategoryId.TempFiles)).Problem);
+    }
+
+    [Fact]
+    public void TempTreeWalkGivesUpAtItsLimit()
+    {
+        var item = MakeDir("T/tmp.many");
+        for (var i = 0; i < 10; i++) MakeFile($"T/tmp.many/f{i}", 16);
+        AgeTree(item, TimeSpan.FromDays(10));
+        Assert.NotNull(TempFilesScanner.LastTouched(item));
+        Assert.Null(TempFilesScanner.LastTouched(item, limit: 5)); // too big to check means in use
+    }
+
+    [Fact]
+    public void VenvCreatedInAProjectRootIsNotAnEnvironment()
+    {
+        // `python -m venv .` in a project: the layout is there, but so is the project.
+        var project = MakeVenv("proj");
+        MakeFile("proj/requirements.txt", 16);
+        MakeFile("proj/app.py", 16);
+        Assert.False(SafetyGuard.IsPythonEnvironment(project));
+        Assert.Empty(new ProjectScanner([_sandbox]).Scan().PythonEnvs.Items);
+        Assert.Equal(SafetyProblem.UnexpectedName,
+            Assert.Throws<SafetyException>(() => SafetyGuard.WithRoots(_sandbox).Validate(project, CategoryId.PythonEnvs)).Problem);
+    }
+
+    [Fact]
+    public void EnvironmentTopLevelMayHoldOnlyKnownEntries()
+    {
+        var env = MakeVenv("a/.venv");
+        foreach (var folder in new[] { "Include", "share", "etc" }) MakeDir("a/.venv/" + folder);
+        foreach (var file in new[] { ".gitignore", "CACHEDIR.TAG" }) MakeFile("a/.venv/" + file, 16);
+        Assert.True(SafetyGuard.IsPythonEnvironment(env));
+        MakeFile("a/.venv/README.md", 16);
+        Assert.False(SafetyGuard.IsPythonEnvironment(env));
+    }
+
+    [Fact]
+    public void WatchedFoldersSeeThroughPathSpellings()
+    {
+        var home = MakeDir("home");
+        var documents = MakeDir("home/Documents");
+        MakeDir("home/x");
+        Assert.False(WatchedFolders.IsAllowed(home + Path.DirectorySeparatorChar, home), "trailing separator");
+        Assert.False(WatchedFolders.IsAllowed(Path.Combine(documents, ".."), home), "Documents/..");
+        Assert.False(WatchedFolders.IsAllowed(Path.Combine(home, "x", ".."), home), "x/..");
+        Assert.False(WatchedFolders.IsAllowed(@"\\?\" + documents, home), @"\\?\ prefix");
+        Assert.False(WatchedFolders.IsAllowed(@"\\.\" + documents, home), @"\\.\ prefix");
+        var linkToHome = Path.Combine(_sandbox, "link-to-home");
+        Directory.CreateSymbolicLink(linkToHome, home);
+        Assert.False(WatchedFolders.IsAllowed(linkToHome, home), "a link to home");
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.False(WatchedFolders.IsAllowed(documents.ToUpperInvariant(), home), "letter case");
+            Assert.False(WatchedFolders.IsAllowed(Path.Combine(linkToHome, "Documents"), home), "through a linked parent");
+            Assert.False(WatchedFolders.IsAllowed(Path.Combine(linkToHome, "x"), home), "anything through a linked parent");
+            // The runner's temp folder is often written with a short name (RUNNER~1): both spellings are the same folder.
+            var longHome = RealPath.Of(home)!;
+            Assert.False(WatchedFolders.IsAllowed(home, longHome), "short spelling against long home");
+            Assert.False(WatchedFolders.IsAllowed(longHome, home), "long spelling against short home");
+            Assert.False(WatchedFolders.IsAllowed(Path.Combine(longHome, "Documents"), home));
+        }
+    }
+
+    [Fact]
+    public void WatchedFoldersRefusePersonalCategoryAndProjectFolders()
+    {
+        var home = MakeDir("home");
+        foreach (var name in new[] { "Pictures", "Music", "Videos", "OneDrive", "OneDrive - Contoso", "AppData", "AppData/Local", "AppData/Roaming", ".cache" })
+            Assert.False(WatchedFolders.IsAllowed(MakeDir("home/" + name), home), name);
+        Assert.True(WatchedFolders.IsAllowed(MakeDir("home/.cache/tool"), home));
+
+        var temp = Path.GetTempPath();
+        Assert.False(WatchedFolders.IsAllowed(temp, home), "%TEMP%");
+        Assert.False(WatchedFolders.IsAllowed(Directory.GetParent(SafetyGuard.Normalize(temp))!.FullName, home), "contains %TEMP%");
+
+        var projects = MakeDir("projects");
+        var app = MakeDir("projects/app");
+        Assert.False(WatchedFolders.IsAllowed(projects, home, [app]), "contains a project folder");
+        Assert.False(WatchedFolders.IsAllowed(app, home, [app]), "is a project folder");
+        Assert.True(WatchedFolders.IsAllowed(MakeDir("projects/app/.build-cache"), home, [app]));
+        var child = MakeDir("projects/app/src", 1024);
+        var guard = SafetyGuard.Standard([app], new Locations(home: home), [app]);
+        Assert.Throws<SafetyException>(() => guard.Validate(child, CategoryId.WatchedFolders));
+        Assert.False(WatchedFolders.IsAllowed(Path.Combine(_sandbox, "missing"), home), "a missing folder");
+    }
+
+    [Fact]
+    public void NestedWatchedFolderIsNeverAnItem()
+    {
+        var home = MakeDir("home");
+        var outer = MakeDir("outer");
+        var inner = MakeDir("outer/inner", 6_000_000);
+        var plan = new ScanPlan([], new FakeBin(), new Locations(home: home), [outer, inner]);
+        Assert.Equal(["blob.bin"], plan.Scan([CategoryId.WatchedFolders])[0].Items.Select(i => i.Name));
+        var guard = SafetyGuard.Standard([], new Locations(home: home), [outer, inner]);
+        Assert.Equal(SafetyProblem.IsWatchedFolder, Assert.Throws<SafetyException>(() => guard.Validate(inner, CategoryId.WatchedFolders)).Problem);
+    }
+
+    [Fact]
+    public void GuardRefusesDotAndDotDotItems()
+    {
+        var watched = MakeDir("watched/sub");
+        var guard = SafetyGuard.Standard([], new Locations(home: MakeDir("home")), [watched]);
+        foreach (var name in new[] { "..", "." })
+            Assert.Throws<SafetyException>(() => guard.Validate(watched + Path.DirectorySeparatorChar + name, CategoryId.WatchedFolders));
+        Assert.True(Directory.Exists(watched));
+    }
+
+    [Fact]
+    public void GuardRefusesALinkBetweenTheRootAndTheItem()
+    {
+        var projects = MakeDir("projects");
+        MakeDir("projects/real/node_modules", 1024);
+        var alias = Path.Combine(projects, "alias");
+        Directory.CreateSymbolicLink(alias, Path.Combine(projects, "real"));
+        var e = Assert.Throws<SafetyException>(() =>
+            SafetyGuard.WithRoots(projects).Validate(Path.Combine(alias, "node_modules"), CategoryId.NodeModules));
+        Assert.Equal(SafetyProblem.Link, e.Problem);
+        Assert.True(Directory.Exists(Path.Combine(projects, "real", "node_modules")));
+    }
+
+    [Fact]
+    public void GuardRefusesItemsWhoseRootBecameALinkAfterItWasBuilt()
+    {
+        var root = MakeDir("R");
+        var item = MakeDir("R/x", 1024);
+        var guard = new SafetyGuard(new Dictionary<CategoryId, Scope> { [CategoryId.WatchedFolders] = new([root], DirectChildOnly: true) });
+        guard.Validate(item, CategoryId.WatchedFolders);
+
+        // The root is swapped for a link to the very same folder: the parent still matches, but the root changed.
+        var moved = Path.Combine(_sandbox, "R-moved");
+        Directory.Move(root, moved);
+        Directory.CreateSymbolicLink(root, moved);
+        Assert.Equal(SafetyProblem.RootChanged, Assert.Throws<SafetyException>(() => guard.Validate(item, CategoryId.WatchedFolders)).Problem);
+
+        if (OperatingSystem.IsWindows())
+        {
+            // The root is replaced by another folder: nothing in it was ever in scope.
+            Directory.Delete(root);
+            var replacement = MakeDir("R/x", 1024);
+            Assert.Throws<SafetyException>(() => guard.Validate(replacement, CategoryId.WatchedFolders));
+        }
+        Assert.True(File.Exists(Path.Combine(moved, "x", "blob.bin")));
+    }
+
+    [Fact]
+    public void GuardRefusesARootThatIsALinkWhenBuilt()
+    {
+        var real = MakeDir("real");
+        MakeDir("real/x", 1024);
+        var link = Path.Combine(_sandbox, "link");
+        Directory.CreateSymbolicLink(link, real);
+        var guard = new SafetyGuard(new Dictionary<CategoryId, Scope> { [CategoryId.WatchedFolders] = new([link], DirectChildOnly: true) });
+        Assert.Equal(SafetyProblem.RootChanged,
+            Assert.Throws<SafetyException>(() => guard.Validate(Path.Combine(link, "x"), CategoryId.WatchedFolders)).Problem);
+        Assert.True(Directory.Exists(Path.Combine(real, "x")));
+    }
+
+    [Fact]
+    public void CleanerChecksEachItemAgainJustBeforeRemovingIt()
+    {
+        var home = MakeDir("home");
+        var watched = MakeDir("watched");
+        MakeDir("watched/a", 6_000_000);
+        MakeDir("watched/b", 6_000_000);
+        var important = MakeDir("important", 1024);
+        var items = new ScanPlan([], new FakeBin(), new Locations(home: home), [watched]).Scan([CategoryId.WatchedFolders])[0].Items;
+        Assert.Equal(["a", "b"], items.Select(i => i.Name).OrderBy(n => n, StringComparer.Ordinal));
+
+        // Between the scan and the click, b becomes a link to something that must not be removed.
+        var b = Path.Combine(watched, "b");
+        Directory.Delete(b, true);
+        Directory.CreateSymbolicLink(b, important);
+
+        var guard = SafetyGuard.Standard([], new Locations(home: home), [watched]);
+        var result = new Cleaner(guard, new FakeBin()).Clean(items);
+        Assert.Equal(1, result.CleanedCount);
+        Assert.Single(result.Failures);
+        Assert.False(Directory.Exists(Path.Combine(watched, "a")));
+        Assert.True(File.Exists(Path.Combine(important, "blob.bin")));
+    }
+
     // Policies
 
     [Fact]

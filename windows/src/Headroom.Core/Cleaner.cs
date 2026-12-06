@@ -123,11 +123,13 @@ public sealed class ScanPlan(IReadOnlyList<string> projectRoots, IRecycleBin bin
     /// </summary>
     CategoryScan WatchedScan()
     {
-        var roots = _watched.Where(r => WatchedFolders.IsAllowed(r, _l.Home)).Select(SafetyGuard.Normalize).ToList();
+        var roots = _watched.Where(r => WatchedFolders.IsAllowed(r, _l.Home, projectRoots)).ToList();
+        var rootIds = roots.Select(r => RealPath.IdentityOf(r)).OfType<string>().ToHashSet();
+        var seen = new HashSet<string>();
         var items = roots
             .SelectMany(r => new ChildFolderScanner(CategoryId.WatchedFolders, r, includeFiles: true).Scan().Items)
-            .Where(i => !roots.Any(r => string.Equals(r, SafetyGuard.Normalize(i.Path), SafetyGuard.PathComparison)))
-            .DistinctBy(i => i.Path, StringComparer.OrdinalIgnoreCase);
+            .Where(i => RealPath.IdentityOf(i.Path, followLinks: false) is { } id && !rootIds.Contains(id) && seen.Add(id))
+            .ToList();
         return new CategoryScan(CategoryId.WatchedFolders, items);
     }
 }
