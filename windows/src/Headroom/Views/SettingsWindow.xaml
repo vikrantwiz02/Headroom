@@ -96,7 +96,32 @@
           <Button Content="Add folder…" HorizontalAlignment="Left" Margin="14,8,14,12" Click="AddRoot_Click" />
         </StackPanel>
       </Border>
-      <TextBlock Text="Headroom looks for node_modules and .next folders inside these folders. It never deletes anything outside them, your temp folder, or tool caches."
+      <TextBlock Text="Headroom looks for node_modules folders, .next folders and Python environments inside these folders. It never deletes anything outside them, your temp folder, tool caches, or the folders you watch."
+                 Style="{StaticResource Secondary}" TextWrapping="Wrap" Margin="4,0,4,18" />
+
+      <TextBlock Text="Folders to watch" Style="{StaticResource GroupTitle}" />
+      <Border Style="{StaticResource Group}" Margin="0,0,0,6">
+        <StackPanel>
+          <ItemsControl x:Name="Watched">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate>
+                <Grid Margin="14,8">
+                  <StackPanel Orientation="Horizontal">
+                    <TextBlock Text="&#xE8B7;" FontFamily="{StaticResource IconFont}" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" />
+                    <TextBlock Text="{Binding Shown}" FontSize="12.5" Foreground="{DynamicResource TextPrimary}" Margin="10,0,0,0" VerticalAlignment="Center" />
+                    <TextBlock Text="{Binding Note}" Style="{StaticResource Secondary}" Margin="8,0,0,0" VerticalAlignment="Center"
+                               ToolTip="Headroom never watches this folder." />
+                  </StackPanel>
+                  <Button Style="{StaticResource IconButton}" Content="&#xE738;" HorizontalAlignment="Right" ToolTip="Stop watching this folder" Click="RemoveWatched_Click" />
+                </Grid>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+          <Button Content="Add folder…" HorizontalAlignment="Left" Margin="14,8,14,12" Click="AddWatched_Click" />
+          <TextBlock x:Name="WatchMessage" Style="{StaticResource Secondary}" TextWrapping="Wrap" Margin="14,0,14,12" Visibility="Collapsed" />
+        </StackPanel>
+      </Border>
+      <TextBlock Text="Each file or folder over 5 MB directly inside these folders is listed under Folders you choose, for you to review. They are removed for good, so only watch folders whose contents can be recreated, such as a tool's own cache."
                  Style="{StaticResource Secondary}" TextWrapping="Wrap" Margin="4,0,4,18" />
 
       <TextBlock Text="History" Style="{StaticResource GroupTitle}" />

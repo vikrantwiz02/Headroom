@@ -73,17 +73,21 @@ public sealed class Cleaner(SafetyGuard guardrail, IRecycleBin bin)
     }
 }
 
-/// <summary>Runs the right scanner for each category.</summary>
-public sealed class ScanPlan(IReadOnlyList<string> projectRoots, IRecycleBin bin, Locations? locations = null)
+/// <summary>
+/// Runs the right scanner for each category. Watched folders are taken as stored;
+/// the ones <see cref="WatchedFolders.IsAllowed"/> refuses are not scanned.
+/// </summary>
+public sealed class ScanPlan(IReadOnlyList<string> projectRoots, IRecycleBin bin, Locations? locations = null, IReadOnlyList<string>? watchedRoots = null)
 {
     readonly Locations _l = locations ?? new Locations();
+    readonly IReadOnlyList<string> _watched = watchedRoots ?? [];
 
-    /// <summary>Categories scanned together. Project folders are walked once for two categories.</summary>
+    /// <summary>Categories scanned together. Project folders are walked once for three categories.</summary>
     public static readonly CategoryId[][] Groups =
     [
         [CategoryId.GoTemp], [CategoryId.GoCache], [CategoryId.GoModules], [CategoryId.PackageCaches], [CategoryId.TempFiles],
-        [CategoryId.AppCaches], [CategoryId.ToolCaches], [CategoryId.RecycleBin], [CategoryId.LargeDownloads],
-        [CategoryId.NextBuild, CategoryId.NodeModules],
+        [CategoryId.AppCaches], [CategoryId.ToolCaches], [CategoryId.RecycleBin], [CategoryId.LargeDownloads], [CategoryId.WatchedFolders],
+        [CategoryId.NextBuild, CategoryId.NodeModules, CategoryId.PythonEnvs],
     ];
 
     public static CategoryId[] GroupFor(CategoryId id) => Groups.First(g => g.Contains(id));
@@ -102,13 +106,30 @@ public sealed class ScanPlan(IReadOnlyList<string> projectRoots, IRecycleBin bin
             CategoryId.ToolCaches => [new ChildFolderScanner(CategoryId.ToolCaches, _l.ToolCaches).Scan()],
             CategoryId.RecycleBin => [new RecycleBinScanner(bin).Scan()],
             CategoryId.LargeDownloads => [new LargeFileScanner(_l.Downloads).Scan()],
+            CategoryId.WatchedFolders => [WatchedScan()],
             _ => ProjectScan(),
         };
     }
 
     CategoryScan[] ProjectScan()
     {
-        var (next, modules) = new ProjectScanner(projectRoots).Scan();
-        return [next, modules];
+        var (next, modules, envs) = new ProjectScanner(projectRoots).Scan();
+        return [next, modules, envs];
+    }
+
+    /// <summary>
+    /// Every file or folder of 5 MB or more directly inside an allowed watched folder, each listed once.
+    /// A watched folder nested in another is never listed as an item.
+    /// </summary>
+    CategoryScan WatchedScan()
+    {
+        var roots = _watched.Where(r => WatchedFolders.IsAllowed(r, _l.Home, projectRoots)).ToList();
+        var rootIds = roots.Select(r => RealPath.IdentityOf(r)).OfType<string>().ToHashSet();
+        var seen = new HashSet<string>();
+        var items = roots
+            .SelectMany(r => new ChildFolderScanner(CategoryId.WatchedFolders, r, includeFiles: true).Scan().Items)
+            .Where(i => RealPath.IdentityOf(i.Path, followLinks: false) is { } id && !rootIds.Contains(id) && seen.Add(id))
+            .ToList();
+        return new CategoryScan(CategoryId.WatchedFolders, items);
     }
 }

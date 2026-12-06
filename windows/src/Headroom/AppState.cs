@@ -115,6 +115,12 @@ public sealed class AppState
     public List<CleanableItem> LargestItems => AllItems.OrderByDescending(i => i.Bytes).Take(12).ToList();
     public IEnumerable<CategoryId> CategoriesIn(Tier tier) => Categories.All.Where(c => c.Tier() == tier);
 
+    /// <summary>Folders to watch without the ones Headroom refuses, such as a dangerous folder edited into settings.json by hand.</summary>
+    public List<string> WatchedRoots => Settings.WatchedFolders.Where(IsAllowedWatchedFolder).ToList();
+
+    /// <summary>False for a folder Headroom never watches; see <see cref="WatchedFolders.IsAllowed"/>.</summary>
+    public bool IsAllowedWatchedFolder(string path) => WatchedFolders.IsAllowed(path, projectRoots: Settings.ProjectRoots);
+
     /// <summary>Rebuildable items in one category go straight away; Review first, or several categories, asks first.</summary>
     public bool ShouldConfirm(IReadOnlyCollection<CleanableItem> items) =>
         items.Any(i => i.Category.Tier() == Tier.Review) || items.Select(i => i.Category).Distinct().Count() > 1;
@@ -160,7 +166,7 @@ public sealed class AppState
 
     async Task ScanAsync(IEnumerable<CategoryId[]> groups)
     {
-        var plan = new ScanPlan(Settings.ProjectRoots, _bin);
+        var plan = new ScanPlan(Settings.ProjectRoots, _bin, watchedRoots: WatchedRoots);
         var list = groups.ToList();
         foreach (var g in list) Scanning.UnionWith(g);
         Notify();
@@ -198,7 +204,7 @@ public sealed class AppState
         if (!automatic) _banner = null;
         Notify();
 
-        var cleaner = new Cleaner(SafetyGuard.Standard(Settings.ProjectRoots), _bin);
+        var cleaner = new Cleaner(SafetyGuard.Standard(Settings.ProjectRoots, watchedRoots: WatchedRoots), _bin);
         var result = await Task.Run(() => cleaner.Clean(targets));
 
         foreach (var id in categories)

@@ -38,11 +38,14 @@ enum Theme {
         case .goModules: .adaptive(0x4D7FB0, 0x7FB0DE)         // lake
         case .packageCaches: .adaptive(0x55709A, 0x86A0C8)     // slate
         case .xcodeDerivedData: .adaptive(0x3F8FB8, 0x6CC0E6)  // glacier
+        case .tempFiles: .adaptive(0x3E7A57, 0x6FB58A)         // pine
         case .nodeModules: .adaptive(0xB7821F, 0xE0AE4F)       // ochre
+        case .pythonEnvs: .adaptive(0x3A5BA0, 0x7E9BE0)        // cobalt
         case .appCaches: .adaptive(0xB3563A, 0xE48A6C)         // rust
         case .toolCaches: .adaptive(0x7C8A3A, 0xB2C26A)        // moss
         case .xcodeArchives: .adaptive(0x8A6A4E, 0xC2A07F)     // sandstone
         case .largeDownloads: .adaptive(0xA34E6E, 0xDB86A5)    // rose quartz
+        case .watchedFolders: .adaptive(0x80713A, 0xBDAA6A)    // bronze
         }
     }
 

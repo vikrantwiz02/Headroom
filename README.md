@@ -65,24 +65,34 @@ Each category is in one of three groups:
 | Go module downloads | Rebuilt | `go clean -modcache` | Same | Modules download again when needed. |
 | Package caches | Rebuilt | npm, `pnpm store prune`, `brew cleanup -s`, pip, Playwright | npm, `pnpm store prune`, Scoop, pip, Yarn, NuGet HTTP cache, Playwright | Downloaded again when needed. |
 | Xcode build data | Rebuilt | `~/Library/Developer/Xcode/DerivedData` | (macOS only) | Recreated on the next Xcode build. |
-| Old temp files | Rebuilt | (Windows only) | Items in `%TEMP%` untouched for 7 days | Apps create new temp files when they need them. |
+| Old temp files | Rebuilt | Your items of 1 MB or more in your temp folder and `/private/tmp` where nothing inside changed for a day (Go leftovers, hidden items and Apple's are never touched) | Items in `%TEMP%` where nothing inside changed for 7 days | Apps create new temp files when they need them. |
 | node_modules folders | Review first | `node_modules` in your project folders | Same | Run your package manager's install before working on that project again. |
+| Python environments | Review first | venv and virtualenv folders (such as `venv` and `.venv`) in your project folders, recognised by their `pyvenv.cfg`, interpreter and `site-packages`; a folder that holds anything else, such as `.git`, `pyproject.toml`, `requirements.txt` or source files, is never one | Same | Create it again and reinstall its packages before working in that project. |
 | App caches | Review first | Folders in `~/Library/Caches` (Apple's are never touched) | Cache folders in `%LOCALAPPDATA%` and `%APPDATA%`, such as browser and Electron caches (Windows' own and Store apps' are never touched) | Apps rebuild them. Apps that are open are marked, so you can quit them first. |
 | Tool caches | Review first | Folders in `~/.cache` | Folders in `%USERPROFILE%\.cache` | Tools download or rebuild them. |
 | Xcode archives | Review first | `~/Library/Developer/Xcode/Archives` | (macOS only) | You can no longer re-upload or symbolicate those builds. |
 | Recycle Bin | Review first | (macOS only shows the Trash in Finder) | All drives | Those files can no longer be restored. |
 | Large downloads | Review first | Files over 100 MB in `~/Downloads` | Files over 100 MB in `Downloads` | **Moved to the Trash or Recycle Bin**, not deleted. |
+| Folders you choose | Review first | Each file or folder of 5 MB or more directly inside your **Folders to watch** | Same | Removed for good. Only watch folders whose contents can be recreated. |
 
 Choose which folders count as project folders in **Settings**. By default Headroom uses common ones like `Documents`, `Developer`, `Projects`, `source` and `code` in your home folder, when they exist.
+
+If a tool keeps a big cache of its own somewhere else, such as `~/.some-tool/cache`, add that folder under **Folders to watch** in **Settings**. The list is empty until you add one. Headroom refuses folders that would be dangerous to empty item by item: any disk, your home folder, your project folders, folders it already cleans (temp and cache folders), system folders, your personal folders (Documents, Desktop, Downloads, Pictures, Music, Movies or Videos, OneDrive, and on macOS Library except folders inside `~/Library/Caches`), and any folder that contains one of these.
 
 ## Safety
 
 Every delete passes a guard first. An item is skipped, and you are told why, if any of these is true:
 
-- It is a symbolic link, or on Windows a junction.
+- It is a symbolic link, or on Windows a junction, or on Windows there is one between its folder and itself.
+- It is a disk of its own, or on another disk than the folder holding it.
+- The folder it is in is, or has become, a link, or was replaced since the clean started.
 - Its name doesn't match its category (for example, a `node_modules` item that isn't named `node_modules`).
 - It is outside the folders its own category is allowed to touch. Each category has its own folders: a Downloads file can never be removed through the node_modules category.
 - It is one of the watched folders itself, rather than something inside it.
+- A Python environment no longer looks like one: its `pyvenv.cfg` (with a `home` line) is missing or is a link, its interpreter or `site-packages` folder is missing, or it holds `.git` or project files such as `pyproject.toml`.
+- An old temp file changed recently anywhere inside it (macOS: in the last day, Windows: in the last week), or on macOS it belongs to another user.
+
+The guard compares what a path is on disk, not how it is written, so another spelling of the same folder (a link, `..`, a short name on Windows, `/System/Volumes/Data` on macOS) is treated as that folder.
 - On Windows, an app cache belongs to Windows itself or to a Store app.
 
 Other rules:

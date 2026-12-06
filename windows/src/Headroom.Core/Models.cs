@@ -21,10 +21,12 @@ public enum CategoryId
     PackageCaches,
     TempFiles,
     NodeModules,
+    PythonEnvs,
     AppCaches,
     ToolCaches,
     RecycleBin,
     LargeDownloads,
+    WatchedFolders,
 }
 
 public static class Categories
@@ -53,10 +55,12 @@ public static class Categories
         CategoryId.PackageCaches => "Package caches",
         CategoryId.TempFiles => "Old temp files",
         CategoryId.NodeModules => "node_modules folders",
+        CategoryId.PythonEnvs => "Python environments",
         CategoryId.AppCaches => "App caches",
         CategoryId.ToolCaches => "Tool caches",
         CategoryId.RecycleBin => "Recycle Bin",
         CategoryId.LargeDownloads => "Large downloads",
+        CategoryId.WatchedFolders => "Folders you choose",
         _ => id.ToString(),
     };
 
@@ -69,10 +73,12 @@ public static class Categories
         CategoryId.PackageCaches => "npm, pnpm, Scoop, pip, Yarn, NuGet, Playwright",
         CategoryId.TempFiles => "Temp files untouched for a week",
         CategoryId.NodeModules => "Installed JavaScript dependencies",
+        CategoryId.PythonEnvs => "venv folders in your projects",
         CategoryId.AppCaches => "Files apps keep to load faster",
         CategoryId.ToolCaches => @"Caches in %USERPROFILE%\.cache",
         CategoryId.RecycleBin => "Deleted files still taking space",
         CategoryId.LargeDownloads => "Files over 100 MB in Downloads",
+        CategoryId.WatchedFolders => "Big items in the folders you watch",
         _ => "",
     };
 
@@ -85,10 +91,12 @@ public static class Categories
         CategoryId.PackageCaches => "Downloaded again the next time a tool needs them.",
         CategoryId.TempFiles => "Apps create new temp files when they need them.",
         CategoryId.NodeModules => "Run npm, pnpm or yarn install before working in that project again.",
+        CategoryId.PythonEnvs => "Create it again and reinstall its packages before working in that project.",
         CategoryId.AppCaches => "Apps rebuild them; quit an app first for the cleanest result.",
         CategoryId.ToolCaches => "Tools download or rebuild them when needed.",
         CategoryId.RecycleBin => "Those files can no longer be restored.",
         CategoryId.LargeDownloads => "Moved to the Recycle Bin, so you can still restore them.",
+        CategoryId.WatchedFolders => "Removed for good. Only watch folders whose contents can be recreated.",
         _ => "",
     };
 }

@@ -27,10 +27,12 @@ public static class Palette
         CategoryId.PackageCaches => Hex(Dark ? 0x86A0C8u : 0x55709Au),   // slate
         CategoryId.TempFiles => Hex(Dark ? 0x6CC0E6u : 0x3F8FB8u),       // glacier
         CategoryId.NodeModules => Hex(Dark ? 0xE0AE4Fu : 0xB7821Fu),     // ochre
+        CategoryId.PythonEnvs => Hex(Dark ? 0x7E9BE0u : 0x3A5BA0u),      // cobalt
         CategoryId.AppCaches => Hex(Dark ? 0xE48A6Cu : 0xB3563Au),       // rust
         CategoryId.ToolCaches => Hex(Dark ? 0xB2C26Au : 0x7C8A3Au),      // moss
         CategoryId.RecycleBin => Hex(Dark ? 0xC2A07Fu : 0x8A6A4Eu),      // sandstone
         CategoryId.LargeDownloads => Hex(Dark ? 0xDB86A5u : 0xA34E6Eu),  // rose quartz
+        CategoryId.WatchedFolders => Hex(Dark ? 0xBDAA6Au : 0x80713Au),  // bronze
         _ => Colors.Gray,
     };
 
@@ -56,10 +58,12 @@ public static class Palette
         CategoryId.PackageCaches => "",   // folder
         CategoryId.TempFiles => "",       // clock
         CategoryId.NodeModules => "",     // code
+        CategoryId.PythonEnvs => "\uE756", // command prompt
         CategoryId.AppCaches => "",       // all apps
         CategoryId.ToolCaches => "",      // repair
         CategoryId.RecycleBin => "",      // delete
         CategoryId.LargeDownloads => "",  // open file
+        CategoryId.WatchedFolders => "\uE890", // view
         _ => "",
     };
 

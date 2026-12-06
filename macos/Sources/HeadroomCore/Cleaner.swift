@@ -48,24 +48,29 @@ public struct Cleaner: Sendable {
 /// Runs the right scanner for each category.
 public struct ScanPlan: Sendable {
     public let projectRoots: [URL]
+    /// Folders to watch, as stored; the ones `WatchedFolders.isAllowed` refuses are not scanned.
+    public let watchedRoots: [URL]
     public let locations: Locations
     public let tools: ToolLocator
 
-    public init(projectRoots: [URL], locations: Locations = Locations(), tools: ToolLocator = ToolLocator()) {
+    public init(projectRoots: [URL], watchedRoots: [URL] = [], locations: Locations = Locations(),
+                tools: ToolLocator = ToolLocator()) {
         self.projectRoots = projectRoots
+        self.watchedRoots = watchedRoots
         self.locations = locations
         self.tools = tools
     }
 
-    /// Groups of categories that are scanned together. Project folders are walked once for two categories.
+    /// Groups of categories that are scanned together. Project folders are walked once for three categories.
     public static let groups: [[CategoryID]] = [
-        [.goTemp], [.goCache], [.goModules], [.packageCaches], [.xcodeDerivedData], [.xcodeArchives],
-        [.appCaches], [.toolCaches], [.largeDownloads], [.nextBuild, .nodeModules],
+        [.goTemp], [.tempFiles], [.goCache], [.goModules], [.packageCaches], [.xcodeDerivedData], [.xcodeArchives],
+        [.appCaches], [.toolCaches], [.largeDownloads], [.watchedFolders], [.nextBuild, .nodeModules, .pythonEnvs],
     ]
 
     public func scan(_ group: [CategoryID]) -> [CategoryScan] {
         switch group.first! {
         case .goTemp: [GoTempScanner(tempDirectory: locations.temp).scan()]
+        case .tempFiles: [TempFilesScanner(directories: [locations.temp, locations.sharedTemp]).scan()]
         case .goCache: [GoCacheScanner(tools: tools).scan()]
         case .goModules: [GoModulesScanner(tools: tools).scan()]
         case .packageCaches: [PackageCacheScanner(tools: tools).scan()]
@@ -74,9 +79,28 @@ public struct ScanPlan: Sendable {
         case .appCaches: [ChildFolderScanner(category: .appCaches, parent: locations.caches).scan()]
         case .toolCaches: [ChildFolderScanner(category: .toolCaches, parent: locations.toolCaches).scan()]
         case .largeDownloads: [LargeFileScanner(folder: locations.downloads).scan()]
-        case .nextBuild, .nodeModules:
-            { let r = ProjectScanner(roots: projectRoots).scan(); return [r.next, r.nodeModules] }()
+        case .watchedFolders: [scanWatchedFolders()]
+        case .nextBuild, .nodeModules, .pythonEnvs:
+            { let r = ProjectScanner(roots: projectRoots).scan(); return [r.next, r.nodeModules, r.pythonEnvs] }()
         }
+    }
+
+    /// Every file or folder of 5 MB or more directly inside an allowed watched folder.
+    /// A watched folder nested in another is never listed as an item, and nothing is listed twice.
+    func scanWatchedFolders() -> CategoryScan {
+        let roots = watchedRoots.filter {
+            WatchedFolders.isAllowed($0, home: locations.home, projectRoots: projectRoots,
+                                     tempFolders: [locations.temp, locations.sharedTemp])
+        }
+        let rootIdentities = Set(roots.compactMap { FileIdentity.resolved($0.path) })
+        var seen = Set<FileIdentity>()
+        let items = roots
+            .flatMap { ChildFolderScanner(category: .watchedFolders, parent: $0, includeFiles: true).scan().items }
+            .filter { item in
+                guard let identity = FileIdentity.of(item.url.path) else { return false }
+                return !rootIdentities.contains(identity) && seen.insert(identity).inserted
+            }
+        return CategoryScan(id: .watchedFolders, items: items)
     }
 
     public static func group(for id: CategoryID) -> [CategoryID] {
