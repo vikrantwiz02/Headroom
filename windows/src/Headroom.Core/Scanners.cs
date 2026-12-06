@@ -32,6 +32,16 @@ static class Fs
         return dates.Where(d => d.HasValue).Max();
     }
 
+    public static bool IsRealFile(string path)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            return info.Exists && !info.Attributes.HasFlag(FileAttributes.ReparsePoint);
+        }
+        catch { return false; }
+    }
+
     public static IEnumerable<string> Children(string path)
     {
         try { return Directory.EnumerateFileSystemEntries(path).ToList(); }
@@ -148,23 +158,30 @@ public sealed class TempFilesScanner(string tempDirectory, TimeSpan? minimumAge 
     }
 }
 
-/// <summary>Walks project folders once and finds both <c>.next</c> output and <c>node_modules</c>.</summary>
+/// <summary>Walks project folders once and finds <c>.next</c> output, <c>node_modules</c> and Python environments.</summary>
 public sealed class ProjectScanner(IReadOnlyList<string> roots, int maxDepth = 7, TimeSpan? nextMinimumAge = null)
 {
     readonly TimeSpan _nextMinimumAge = nextMinimumAge ?? TimeSpan.FromHours(2);
 
     static readonly HashSet<string> Skipped = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".git", "AppData", "venv", ".venv", "target", "dist", "build", ".turbo", "__pycache__", ".gradle", "bin", "obj", ".cache",
+        ".git", "AppData", "target", "dist", "build", ".turbo", "__pycache__", ".gradle", "bin", "obj", ".cache",
     };
+
+    /// <summary>Skipped too, but only after checking whether they are a Python environment.</summary>
+    static readonly HashSet<string> PythonEnvNames = new(StringComparer.OrdinalIgnoreCase) { "venv", ".venv" };
 
     static readonly string[] Lockfiles = ["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lockb", "package.json"];
 
-    public (CategoryScan Next, CategoryScan NodeModules) Scan(DateTime? now = null)
+    /// <summary>Project files whose changes count as using a Python environment, besides <c>requirements*.txt</c>.</summary>
+    static readonly string[] PythonProjectFiles = ["pyproject.toml", "poetry.lock", "uv.lock", "Pipfile.lock"];
+
+    public (CategoryScan Next, CategoryScan NodeModules, CategoryScan PythonEnvs) Scan(DateTime? now = null)
     {
         var at = now ?? DateTime.Now;
         var next = new List<CleanableItem>();
         var modules = new List<CleanableItem>();
+        var envs = new List<CleanableItem>();
         var stack = new Stack<(string Path, int Depth)>();
         foreach (var root in roots.Where(Fs.IsRealDirectory)) stack.Push((root, 0));
 
@@ -191,22 +208,45 @@ public sealed class ProjectScanner(IReadOnlyList<string> roots, int maxDepth = 7
                                                       DirectorySize.Of(child.FullName), dates.Where(d => d.HasValue).Max()));
                         break;
                     default:
-                        if (!Skipped.Contains(child.Name) && depth + 1 < maxDepth) stack.Push((child.FullName, depth + 1));
+                        if (Skipped.Contains(child.Name)) break;
+                        if (SafetyGuard.IsPythonEnvironment(child.FullName))
+                        {
+                            envs.Add(new CleanableItem(CategoryId.PythonEnvs, child.FullName, $"{child.Name} in {System.IO.Path.GetFileName(project)}",
+                                                       child.FullName, DirectorySize.Of(child.FullName), PythonLastUsed(child, project)));
+                            break;
+                        }
+                        if (!PythonEnvNames.Contains(child.Name) && depth + 1 < maxDepth) stack.Push((child.FullName, depth + 1));
                         break;
                 }
             }
         }
-        return (new CategoryScan(CategoryId.NextBuild, next), new CategoryScan(CategoryId.NodeModules, modules));
+        return (new CategoryScan(CategoryId.NextBuild, next), new CategoryScan(CategoryId.NodeModules, modules),
+                new CategoryScan(CategoryId.PythonEnvs, envs));
+    }
+
+    /// <summary>Newest of the environment folder, its pyvenv.cfg and the project's dependency files.</summary>
+    static DateTime? PythonLastUsed(DirectoryInfo environment, string project)
+    {
+        var requirements = new List<string>();
+        try { requirements.AddRange(Directory.EnumerateFiles(project, "requirements*.txt")); }
+        catch { }
+        return PythonProjectFiles.Select(f => System.IO.Path.Combine(project, f)).Concat(requirements)
+            .Append(System.IO.Path.Combine(environment.FullName, "pyvenv.cfg"))
+            .Select(Fs.Modified).Append(environment.LastWriteTime).Where(d => d.HasValue).Max();
     }
 }
 
-/// <summary>Each folder directly inside a parent becomes one item, e.g. one per tool in ~/.cache.</summary>
-public sealed class ChildFolderScanner(CategoryId category, string parent, long minimumBytes = 5_000_000)
+/// <summary>
+/// Each folder directly inside a parent becomes one item, e.g. one per tool in ~/.cache.
+/// With <c>includeFiles</c>, files directly inside are items too. Links are never listed.
+/// </summary>
+public sealed class ChildFolderScanner(CategoryId category, string parent, long minimumBytes = 5_000_000, bool includeFiles = false)
 {
     public CategoryScan Scan()
     {
         var items = Fs.Children(parent)
-            .Where(p => SafetyGuard.NameMatches(System.IO.Path.GetFileName(p), category) && Fs.IsRealDirectory(p))
+            .Where(p => SafetyGuard.NameMatches(System.IO.Path.GetFileName(p), category)
+                        && (Fs.IsRealDirectory(p) || (includeFiles && Fs.IsRealFile(p))))
             .Select(p => new CleanableItem(category, p, System.IO.Path.GetFileName(p), p, DirectorySize.Of(p), Fs.LastUsed(p)))
             .Where(i => i.Bytes >= minimumBytes);
         return new CategoryScan(category, items);

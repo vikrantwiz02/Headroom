@@ -170,7 +170,7 @@ public sealed class CoreTests : IDisposable
         MakeDir("a/.next", 1024, TimeSpan.FromHours(5));
         MakeDir("b/.next", 1024);
         MakeDir("c/.git/node_modules", 1024);
-        var (next, modules) = new ProjectScanner([_sandbox]).Scan();
+        var (next, modules, _) = new ProjectScanner([_sandbox]).Scan();
         Assert.Equal(["a"], modules.Items.Select(i => i.Name));
         Assert.Equal(["a"], next.Items.Select(i => i.Name));
     }
@@ -254,6 +254,244 @@ public sealed class CoreTests : IDisposable
         Assert.Equal(Categories.All.OrderBy(c => c), ScanPlan.Groups.SelectMany(g => g).OrderBy(c => c));
         var guard = SafetyGuard.Standard([_sandbox]);
         Assert.Equal(Categories.All.Where(c => c != CategoryId.RecycleBin).OrderBy(c => c), guard.Scopes.Keys.OrderBy(c => c));
+    }
+
+    // Python environments and folders to watch
+
+    /// <summary>A real-looking venv: pyvenv.cfg with a home key, Scripts\python.exe and Lib\site-packages.</summary>
+    string MakeVenv(string relative, string cfg = "home = C:\\Python312\ninclude-system-site-packages = false\n",
+                    bool python = true, bool sitePackages = true)
+    {
+        var env = MakeDir(relative);
+        File.WriteAllText(Path.Combine(env, "pyvenv.cfg"), cfg);
+        if (python) MakeFile(relative + "/Scripts/python.exe", 16);
+        if (sitePackages) MakeDir(relative + "/Lib/site-packages");
+        return env;
+    }
+
+    [Fact]
+    public void CategoryTextsAndTiers()
+    {
+        Assert.Equal(Tier.Review, CategoryId.PythonEnvs.Tier());
+        Assert.Equal(Tier.Review, CategoryId.WatchedFolders.Tier());
+        Assert.Equal(Tier.OneClick, CategoryId.TempFiles.Tier());
+        Assert.Equal("Temp files untouched for a week", CategoryId.TempFiles.Summary());
+        Assert.Equal("Create it again and reinstall its packages before working in that project.", CategoryId.PythonEnvs.Consequence());
+        Assert.Equal("Removed for good. Only watch folders whose contents can be recreated.", CategoryId.WatchedFolders.Consequence());
+        Assert.Equal("pythonEnvs", CategoryId.PythonEnvs.SpecId());
+        Assert.Equal(CategoryId.WatchedFolders, Categories.FromSpecId("watchedFolders"));
+    }
+
+    [Fact]
+    public void ProjectScannerFindsPythonEnvironmentsWhateverTheirName()
+    {
+        MakeVenv("api/venv");
+        MakeDir("api/venv/Lib/site-packages/node_modules", 1024);
+        MakeVenv("web/.venv");
+        MakeVenv("tool/env-3.11");
+        var (_, modules, envs) = new ProjectScanner([_sandbox]).Scan();
+        Assert.Equal([".venv in web", "env-3.11 in tool", "venv in api"], envs.Items.Select(i => i.Name).OrderBy(n => n, StringComparer.Ordinal));
+        var api = envs.Items.Single(i => i.Name == "venv in api");
+        Assert.Equal(Path.Combine(_sandbox, "api", "venv"), api.Detail);
+        Assert.Equal(CategoryId.PythonEnvs, api.Category);
+        Assert.Empty(modules.Items); // the contents of an environment are not searched
+    }
+
+    [Fact]
+    public void ProjectScannerSkipsVenvWithoutMarkerAndDoesNotDescend()
+    {
+        MakeDir("old/venv/node_modules", 1024);
+        MakeVenv("old/venv/nested");
+        MakeDir("other/.venv/inner/node_modules", 1024);
+        var (_, modules, envs) = new ProjectScanner([_sandbox]).Scan();
+        Assert.Empty(envs.Items);
+        Assert.Empty(modules.Items);
+    }
+
+    [Fact]
+    public void ProjectScannerDoesNotLookInsideOtherSkippedFolders()
+    {
+        MakeVenv("app/.git/venv");
+        MakeVenv("app/target/venv");
+        Assert.Empty(new ProjectScanner([_sandbox]).Scan().PythonEnvs.Items);
+    }
+
+    [Fact]
+    public void ProjectScannerRejectsLookalikes()
+    {
+        // A repository with a stray pyvenv.cfg and the full layout is a project, not an environment.
+        MakeVenv("repo");
+        MakeDir("repo/.git");
+        MakeVenv("withproject/env");
+        MakeFile("withproject/env/pyproject.toml", 16);
+        MakeVenv("nohome/venv", cfg: "version = 3.12.1\n");
+        MakeVenv("nopython/venv", python: false);
+        MakeVenv("nosite/venv", sitePackages: false);
+        Assert.Empty(new ProjectScanner([_sandbox]).Scan().PythonEnvs.Items);
+    }
+
+    [Fact]
+    public void ProjectScannerIgnoresLinkedMarker()
+    {
+        var env = MakeVenv("proj/venv");
+        File.Delete(Path.Combine(env, "pyvenv.cfg"));
+        var real = MakeFile("real.cfg", 0);
+        File.WriteAllText(real, "home = C:\\Python312\n");
+        File.CreateSymbolicLink(Path.Combine(env, "pyvenv.cfg"), real);
+        Assert.Empty(new ProjectScanner([_sandbox]).Scan().PythonEnvs.Items);
+    }
+
+    [Fact]
+    public void PythonEnvironmentLastUsedIncludesProjectFiles()
+    {
+        var env = MakeVenv("proj/.venv");
+        File.SetLastWriteTime(Path.Combine(env, "pyvenv.cfg"), DateTime.Now.AddDays(-30));
+        Directory.SetLastWriteTime(env, DateTime.Now.AddDays(-30));
+        File.SetLastWriteTime(MakeFile("proj/pyproject.toml", 16), DateTime.Now.AddDays(-20));
+        File.SetLastWriteTime(MakeFile("proj/requirements-dev.txt", 16), DateTime.Now.AddDays(-2));
+        MakeFile("proj/notes.txt", 16); // not a Python project file
+        var item = Assert.Single(new ProjectScanner([_sandbox]).Scan().PythonEnvs.Items);
+        Assert.InRange((DateTime.Now - item.LastUsed!.Value).TotalDays, 1.99, 2.01);
+    }
+
+    [Fact]
+    public void GuardAcceptsOnlyRealPythonEnvironments()
+    {
+        var guard = SafetyGuard.WithRoots(_sandbox);
+        guard.Validate(MakeVenv("good/.venv"), CategoryId.PythonEnvs);
+
+        var bad = new List<string>
+        {
+            MakeDir("bare/venv", 1024),
+            MakeVenv("nohome/venv", cfg: "version = 3.12.1\n"),
+            MakeVenv("nopython/venv", python: false),
+            MakeVenv("nosite/venv", sitePackages: false),
+        };
+        var repo = MakeVenv("repo");
+        MakeDir("repo/.git");
+        bad.Add(repo);
+        var project = MakeVenv("proj/env");
+        MakeFile("proj/env/setup.py", 16);
+        bad.Add(project);
+        var folderMarker = MakeVenv("dir/venv");
+        File.Delete(Path.Combine(folderMarker, "pyvenv.cfg"));
+        MakeDir("dir/venv/pyvenv.cfg");
+        bad.Add(folderMarker);
+        var linkedMarker = MakeVenv("link/venv");
+        File.Delete(Path.Combine(linkedMarker, "pyvenv.cfg"));
+        var real = MakeFile("real.cfg", 0);
+        File.WriteAllText(real, "home = C:\\Python312\n");
+        File.CreateSymbolicLink(Path.Combine(linkedMarker, "pyvenv.cfg"), real);
+        bad.Add(linkedMarker);
+
+        foreach (var path in bad)
+            Assert.Equal(SafetyProblem.UnexpectedName, Assert.Throws<SafetyException>(() => guard.Validate(path, CategoryId.PythonEnvs)).Problem);
+    }
+
+    [Fact]
+    public void PyvenvHomeKeyAllowsSpacesAroundEquals()
+    {
+        Assert.True(SafetyGuard.IsPythonEnvironment(MakeVenv("a/venv", cfg: "home=C:\\Python312\n")));
+        Assert.True(SafetyGuard.IsPythonEnvironment(MakeVenv("b/venv", cfg: "version = 3\n  home   =   C:\\Py\n")));
+        Assert.False(SafetyGuard.IsPythonEnvironment(MakeVenv("c/venv", cfg: "homepage = x\n# home = y\n")));
+    }
+
+    [Fact]
+    public void StandardGuardScopesPythonEnvironmentsToProjectFolders()
+    {
+        var projects = MakeDir("projects");
+        var inside = MakeVenv("projects/app/.venv");
+        var outside = MakeVenv("elsewhere/.venv");
+        var guard = SafetyGuard.Standard([projects], new Locations(home: MakeDir("home")));
+        guard.Validate(inside, CategoryId.PythonEnvs);
+        Assert.Equal(SafetyProblem.OutsideAllowedFolders, Assert.Throws<SafetyException>(() => guard.Validate(outside, CategoryId.PythonEnvs)).Problem);
+    }
+
+    [Fact]
+    public void StandardGuardScopesWatchedFoldersToDirectChildren()
+    {
+        var watched = MakeDir("watched");
+        var child = MakeDir("watched/.hidden-cache", 1024);
+        var file = MakeFile("watched/3f9a2b", 1024);
+        var deeper = MakeDir("watched/.hidden-cache/inner", 1024);
+        var link = Path.Combine(watched, "link");
+        Directory.CreateSymbolicLink(link, MakeDir("target"));
+        var locations = new Locations(home: MakeDir("home"));
+        var guard = SafetyGuard.Standard([], locations, [watched]);
+        guard.Validate(child, CategoryId.WatchedFolders);
+        guard.Validate(file, CategoryId.WatchedFolders);
+        Assert.Equal(SafetyProblem.OutsideAllowedFolders, Assert.Throws<SafetyException>(() => guard.Validate(deeper, CategoryId.WatchedFolders)).Problem);
+        Assert.Equal(SafetyProblem.IsWatchedFolder, Assert.Throws<SafetyException>(() => guard.Validate(watched, CategoryId.WatchedFolders)).Problem);
+        Assert.Equal(SafetyProblem.Link, Assert.Throws<SafetyException>(() => guard.Validate(link, CategoryId.WatchedFolders)).Problem);
+        // Without watched folders nothing is in scope.
+        Assert.Throws<SafetyException>(() => SafetyGuard.Standard([], locations).Validate(child, CategoryId.WatchedFolders));
+    }
+
+    [Fact]
+    public void StandardGuardIgnoresRefusedWatchedFolders()
+    {
+        var home = MakeDir("home");
+        var child = MakeDir("home/stuff", 1024);
+        var guard = SafetyGuard.Standard([], new Locations(home: home), [home]);
+        Assert.Throws<SafetyException>(() => guard.Validate(child, CategoryId.WatchedFolders));
+    }
+
+    [Fact]
+    public void WatchedFoldersRefuseDangerousFolders()
+    {
+        var home = MakeDir("home");
+        foreach (var name in new[] { "Documents", "Desktop", "Downloads", "AppData" })
+            Assert.False(WatchedFolders.IsAllowed(MakeDir("home/" + name), home), name);
+        Assert.False(WatchedFolders.IsAllowed(home, home), "the profile folder");
+        Assert.False(WatchedFolders.IsAllowed(_sandbox, home), "a folder that contains the profile folder");
+        Assert.False(WatchedFolders.IsAllowed(Path.GetPathRoot(_sandbox)!, home), "the drive root");
+        Assert.False(WatchedFolders.IsAllowed(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)), "the real profile folder");
+        if (OperatingSystem.IsWindows())
+        {
+            foreach (var path in new[] { @"C:\", @"C:\Windows", @"C:\Program Files", @"C:\Program Files (x86)", @"C:\Users", @"C:\Windows\" })
+                Assert.False(WatchedFolders.IsAllowed(path, home), path);
+        }
+
+        var link = Path.Combine(_sandbox, "link");
+        Directory.CreateSymbolicLink(link, MakeDir("target"));
+        Assert.False(WatchedFolders.IsAllowed(link, home), "a link is never followed");
+
+        Assert.True(WatchedFolders.IsAllowed(MakeDir("home/.surrogent/check-cache"), home));
+        Assert.True(WatchedFolders.IsAllowed(MakeDir("build-cache"), home));
+        Assert.True(WatchedFolders.IsAllowed(MakeDir("home/Documents/scratch"), home), "inside Documents is fine");
+    }
+
+    [Fact]
+    public void ChildFolderScannerCanIncludeFiles()
+    {
+        var parent = MakeDir("watched");
+        MakeDir("watched/big-folder", 64 * 1024);
+        MakeFile("watched/big.bin", 64 * 1024);
+        MakeFile("watched/small.bin", 1024);
+        Assert.Equal(["big-folder"], new ChildFolderScanner(CategoryId.WatchedFolders, parent, 32 * 1024).Scan().Items.Select(i => i.Name));
+        var all = new ChildFolderScanner(CategoryId.WatchedFolders, parent, 32 * 1024, includeFiles: true).Scan();
+        Assert.Equal(["big-folder", "big.bin"], all.Items.Select(i => i.Name).OrderBy(n => n, StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void ScanPlanScansEveryAllowedWatchedFolder()
+    {
+        var home = MakeDir("home");
+        MakeDir("one/.cache", 6_000_000);
+        MakeFile("two/run.tar", 6_000_000);
+        MakeDir("two/tiny", 1024);
+        MakeDir("home/in-home", 6_000_000); // the profile folder itself is refused, so this is never listed
+        var plan = new ScanPlan([], new FakeBin(), new Locations(home: home),
+                                [Path.Combine(_sandbox, "one"), Path.Combine(_sandbox, "two"), home]);
+        var scan = Assert.Single(plan.Scan(ScanPlan.GroupFor(CategoryId.WatchedFolders)));
+        Assert.Equal(CategoryId.WatchedFolders, scan.Id);
+        Assert.Equal([".cache", "run.tar"], scan.Items.Select(i => i.Name).OrderBy(n => n, StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void PythonEnvironmentsShareTheProjectWalk()
+    {
+        Assert.True(ScanPlan.GroupFor(CategoryId.PythonEnvs).SequenceEqual(new[] { CategoryId.NextBuild, CategoryId.NodeModules, CategoryId.PythonEnvs }));
     }
 
     // Policies
