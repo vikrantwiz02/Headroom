@@ -7,6 +7,8 @@ namespace Headroom.Services;
 public sealed class Settings
 {
     public List<string> ProjectRoots { get; set; } = DefaultRoots();
+    /// <summary>Folders to watch, empty until the user adds one. Use AppState.WatchedRoots, which leaves out refused folders.</summary>
+    public List<string> WatchedFolders { get; set; } = [];
     public int LowSpaceGB { get; set; } = 20;
     public bool AutoCleanGoTemp { get; set; } = true;
     public bool AutoCleanWhenLow { get; set; }
