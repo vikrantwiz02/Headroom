@@ -85,7 +85,7 @@ public partial class SettingsWindow : Window
 
     void AddWatched_Click(object sender, RoutedEventArgs e)
     {
-        var dialog = new Microsoft.Win32.OpenFolderDialog { Multiselect = true, Title = "Choose folders whose contents can be recreated" };
+        var dialog = new Microsoft.Win32.OpenFolderDialog { Multiselect = true, ShowHiddenItems = true, Title = "Choose folders whose contents can be recreated" };
         if (dialog.ShowDialog(this) != true) return;
         var refused = new List<string>();
         var added = false;

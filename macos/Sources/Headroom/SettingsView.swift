@@ -87,7 +87,7 @@ struct SettingsView: View {
                         .help("Stop watching this folder")
                     }
                 }
-                Button("Add folder…", action: addWatchedFolder)
+                Button("Watch a folder…", action: addWatchedFolder)
                 if let watchMessage {
                     Text(watchMessage).font(.caption).foregroundStyle(.secondary)
                 }
@@ -132,6 +132,8 @@ struct SettingsView: View {
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = true
         panel.prompt = "Watch"
+        // Tool caches usually live in hidden folders such as ~/.surrogent, so show them.
+        panel.showsHiddenFiles = true
         panel.message = "Choose folders whose contents can be recreated, such as a tool's own cache."
         NSApp.activate(ignoringOtherApps: true)
         guard panel.runModal() == .OK else { return }

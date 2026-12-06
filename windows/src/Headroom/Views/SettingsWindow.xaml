@@ -117,7 +117,7 @@
               </DataTemplate>
             </ItemsControl.ItemTemplate>
           </ItemsControl>
-          <Button Content="Add folder…" HorizontalAlignment="Left" Margin="14,8,14,12" Click="AddWatched_Click" />
+          <Button Content="Watch a folder…" HorizontalAlignment="Left" Margin="14,8,14,12" Click="AddWatched_Click" />
           <TextBlock x:Name="WatchMessage" Style="{StaticResource Secondary}" TextWrapping="Wrap" Margin="14,0,14,12" Visibility="Collapsed" />
         </StackPanel>
       </Border>

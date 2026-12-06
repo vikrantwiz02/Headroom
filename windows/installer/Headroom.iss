@@ -1,8 +1,8 @@
 ; Per-user installer for Headroom. No administrator rights needed.
-; Build: iscc /DAppVersion=1.2.0 /DSourceX64=..\dist\win-x64 /DSourceArm64=..\dist\win-arm64 Headroom.iss
+; Build: iscc /DAppVersion=1.3.0 /DSourceX64=..\dist\win-x64 /DSourceArm64=..\dist\win-arm64 Headroom.iss
 
 #ifndef AppVersion
-  #define AppVersion "1.2.0"
+  #define AppVersion "1.3.0"
 #endif
 #ifndef SourceX64
   #define SourceX64 "..\dist\win-x64"
