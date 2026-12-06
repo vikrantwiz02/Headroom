@@ -128,7 +128,7 @@ public struct SafetyGuard: Sendable {
         }
         if values.isSymbolicLink == true { throw SafetyError.symlink(path) }
         guard Self.nameMatches(url.lastPathComponent, category: category) else { throw SafetyError.unexpectedName(path) }
-        if category == .pythonEnvs, values.isDirectory != true || !Self.hasPythonEnvMarker(url) {
+        if category == .pythonEnvs, values.isDirectory != true || !Self.isPythonEnvironment(url) {
             throw SafetyError.unexpectedName(path)
         }
         guard let scope = scopes[category] else { throw SafetyError.outsideAllowedRoots(path) }
@@ -152,12 +152,39 @@ public struct SafetyGuard: Sendable {
         }
     }
 
-    /// True when `url` holds a `pyvenv.cfg` that is a regular file, not a link: the mark of every venv and virtualenv.
-    public static func hasPythonEnvMarker(_ url: URL) -> Bool {
-        let marker = url.appendingPathComponent("pyvenv.cfg").path
-        // attributesOfItem does not follow a link, so a linked marker reports itself as a link.
-        guard let attributes = try? FileManager.default.attributesOfItem(atPath: marker) else { return false }
-        return attributes[.type] as? FileAttributeType == .typeRegular
+    /// Files or folders that make a folder a repository or a project, never a Python environment.
+    public static let projectMarkers = [".git", ".hg", ".svn", "pyproject.toml", "setup.py", "setup.cfg",
+                                        "package.json", "Cargo.toml", "go.mod"]
+
+    /// True only for a real venv or virtualenv, so a project with a stray pyvenv.cfg is never offered or removed:
+    /// a regular-file `pyvenv.cfg` (not a link) with a `home` key, `bin/python` or `bin/python3`,
+    /// a `lib/python*/site-packages` folder, and none of `projectMarkers`. Links inside are never followed.
+    public static func isPythonEnvironment(_ url: URL) -> Bool {
+        // attributesOfItem does not follow a link in the last path component, so each level is checked on its own.
+        func type(_ relative: String) -> FileAttributeType? {
+            (try? FileManager.default.attributesOfItem(atPath: url.appendingPathComponent(relative).path))?[.type]
+                as? FileAttributeType
+        }
+        guard type("pyvenv.cfg") == .typeRegular, pyvenvHasHome(url.appendingPathComponent("pyvenv.cfg")) else { return false }
+        guard type("bin") == .typeDirectory, type("bin/python") != nil || type("bin/python3") != nil else { return false }
+        guard type("lib") == .typeDirectory,
+              let versions = try? FileManager.default.contentsOfDirectory(atPath: url.appendingPathComponent("lib").path),
+              versions.contains(where: {
+                  $0.hasPrefix("python") && type("lib/\($0)") == .typeDirectory
+                      && type("lib/\($0)/site-packages") == .typeDirectory
+              }) else { return false }
+        return !projectMarkers.contains { type($0) != nil }
+    }
+
+    /// True when the pyvenv.cfg has a line whose key is `home`, as every venv and virtualenv writes.
+    static func pyvenvHasHome(_ file: URL) -> Bool {
+        guard let size = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? NSNumber,
+              size.intValue <= 65_536, let data = try? Data(contentsOf: file),
+              let text = String(data: data, encoding: .utf8) else { return false }
+        return text.split(whereSeparator: \.isNewline).contains { line in
+            guard let equals = line.firstIndex(of: "=") else { return false }
+            return line[..<equals].trimmingCharacters(in: .whitespaces) == "home"
+        }
     }
 }
 

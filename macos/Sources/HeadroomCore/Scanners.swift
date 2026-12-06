@@ -166,8 +166,10 @@ public struct ProjectScanner: Sendable {
         self.nextMinimumAge = nextMinimumAge
     }
 
-    static let skipped: Set<String> = [".git", "Library", "venv", ".venv", "target", "dist", "build", ".turbo",
+    static let skipped: Set<String> = [".git", "Library", "target", "dist", "build", ".turbo",
                                        "__pycache__", ".gradle", "Pods", "DerivedData", ".cache"]
+    /// Skipped too, but only after checking whether they are a Python environment.
+    static let pythonEnvNames: Set<String> = ["venv", ".venv"]
     static let lockfiles = ["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lockb", "package.json"]
     /// Project files whose changes count as using a Python environment, besides `requirements*.txt`.
     static let pythonProjectFiles = ["pyproject.toml", "poetry.lock", "uv.lock", "Pipfile.lock"]
@@ -205,13 +207,15 @@ public struct ProjectScanner: Sendable {
                                                      detail: project.path, bytes: DirectorySize.allocatedBytes(of: url),
                                                      lastUsed: dates.compactMap { $0 }.max()))
                 default:
-                    // Checked before the skip list, so `venv` and `.venv` are skipped only without a pyvenv.cfg.
-                    if SafetyGuard.hasPythonEnvMarker(url) {
+                    if Self.skipped.contains(name) {
                         walker.skipDescendants()
-                        envItems.append(CleanableItem(category: .pythonEnvs, url: url, name: project.lastPathComponent,
+                    } else if SafetyGuard.isPythonEnvironment(url) {
+                        walker.skipDescendants()
+                        envItems.append(CleanableItem(category: .pythonEnvs, url: url,
+                                                      name: "\(name) in \(project.lastPathComponent)",
                                                       detail: url.path, bytes: DirectorySize.allocatedBytes(of: url),
                                                       lastUsed: Self.pythonLastUsed(environment: url, project: project)))
-                    } else if Self.skipped.contains(name) {
+                    } else if Self.pythonEnvNames.contains(name) {
                         walker.skipDescendants()
                     }
                 }

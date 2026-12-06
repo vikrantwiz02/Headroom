@@ -356,14 +356,25 @@ final class HeadroomCoreTests: XCTestCase {
         XCTAssertThrowsError(try guardrail.validate(sharedTemp, category: .tempFiles))
     }
 
-    func testProjectScannerFindsPythonEnvironmentsByMarker() throws {
+    /// A real-looking venv: pyvenv.cfg with a home key, bin/python3 and lib/python3.12/site-packages.
+    @discardableResult
+    func makeVenv(_ relative: String, cfg: String = "home = /usr/local/bin\ninclude-system-site-packages = false\n",
+                  python: Bool = true, sitePackages: Bool = true) throws -> URL {
+        let env = try makeDir(relative)
+        try cfg.write(to: env.appendingPathComponent("pyvenv.cfg"), atomically: false, encoding: .utf8)
+        if python { _ = try makeFile("\(relative)/bin/python3") }
+        if sitePackages { try makeDir("\(relative)/lib/python3.12/site-packages") }
+        return env
+    }
+
+    func testProjectScannerFindsPythonEnvironmentsWhateverTheirName() throws {
+        try makeVenv("api/venv")
         try makeDir("api/venv/lib/python3.12/site-packages/node_modules", bytes: 1024)
-        _ = try makeFile("api/venv/pyvenv.cfg")
-        _ = try makeFile("web/.venv/pyvenv.cfg")
-        _ = try makeFile("tool/env-3.11/pyvenv.cfg", bytes: 2048)
+        try makeVenv("web/.venv")
+        try makeVenv("tool/env-3.11")
         let result = ProjectScanner(roots: [sandbox]).scan()
-        XCTAssertEqual(result.pythonEnvs.items.map(\.name).sorted(), ["api", "tool", "web"])
-        let api = try XCTUnwrap(result.pythonEnvs.items.first { $0.name == "api" })
+        XCTAssertEqual(result.pythonEnvs.items.map(\.name).sorted(), [".venv in web", "env-3.11 in tool", "venv in api"])
+        let api = try XCTUnwrap(result.pythonEnvs.items.first { $0.name == "venv in api" })
         XCTAssertEqual(api.detail.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path },
                        sandbox.appendingPathComponent("api/venv").resolvingSymlinksInPath().path)
         XCTAssertEqual(api.category, .pythonEnvs)
@@ -372,24 +383,44 @@ final class HeadroomCoreTests: XCTestCase {
 
     func testProjectScannerSkipsVenvWithoutMarkerAndDoesNotDescend() throws {
         try makeDir("old/venv/node_modules", bytes: 1024)
-        _ = try makeFile("old/venv/nested/pyvenv.cfg")
+        try makeVenv("old/venv/nested")
         try makeDir("other/.venv/inner/node_modules", bytes: 1024)
         let result = ProjectScanner(roots: [sandbox]).scan()
         XCTAssertTrue(result.pythonEnvs.items.isEmpty)
         XCTAssertTrue(result.nodeModules.items.isEmpty)
     }
 
+    func testProjectScannerDoesNotLookInsideOtherSkippedFolders() throws {
+        try makeVenv("app/.git/venv")
+        try makeVenv("app/target/venv")
+        XCTAssertTrue(ProjectScanner(roots: [sandbox]).scan().pythonEnvs.items.isEmpty)
+    }
+
+    func testProjectScannerRejectsLookalikes() throws {
+        // A repository with a stray pyvenv.cfg and the full layout is a project, not an environment.
+        try makeVenv("repo")
+        try makeDir("repo/.git")
+        try makeVenv("withproject/env")
+        _ = try makeFile("withproject/env/pyproject.toml")
+        try makeVenv("nohome/venv", cfg: "version = 3.12.1\n")
+        try makeVenv("nopython/venv", python: false)
+        try makeVenv("nosite/venv", sitePackages: false)
+        let result = ProjectScanner(roots: [sandbox]).scan()
+        XCTAssertTrue(result.pythonEnvs.items.isEmpty, "\(result.pythonEnvs.items.map(\.name))")
+    }
+
     func testProjectScannerIgnoresLinkedMarker() throws {
+        let env = try makeVenv("proj/venv")
+        try fm.removeItem(at: env.appendingPathComponent("pyvenv.cfg"))
         let real = try makeFile("real.cfg")
-        try makeDir("proj/venv")
-        try fm.createSymbolicLink(at: sandbox.appendingPathComponent("proj/venv/pyvenv.cfg"), withDestinationURL: real)
+        try "home = /usr/bin\n".write(to: real, atomically: false, encoding: .utf8)
+        try fm.createSymbolicLink(at: env.appendingPathComponent("pyvenv.cfg"), withDestinationURL: real)
         XCTAssertTrue(ProjectScanner(roots: [sandbox]).scan().pythonEnvs.items.isEmpty)
     }
 
     func testPythonEnvironmentLastUsedIncludesProjectFiles() throws {
-        let env = try makeOld("proj/.venv", bytes: 1024, age: 30 * day)
-        let cfg = try makeFile("proj/.venv/pyvenv.cfg")
-        try setAge(cfg, 30 * day)
+        let env = try makeVenv("proj/.venv")
+        try setAge(env.appendingPathComponent("pyvenv.cfg"), 30 * day)
         try setAge(env, 30 * day)
         try setAge(try makeFile("proj/pyproject.toml"), 20 * day)
         try setAge(try makeFile("proj/requirements-dev.txt"), 2 * day)
@@ -399,34 +430,44 @@ final class HeadroomCoreTests: XCTestCase {
         XCTAssertEqual(lastUsed.timeIntervalSinceNow, -2 * day, accuracy: 5)
     }
 
-    func testGuardRequiresPyvenvCfgForPythonEnvironments() throws {
+    func testGuardAcceptsOnlyRealPythonEnvironments() throws {
         let guardrail = SafetyGuard(allowedRoots: [sandbox])
-        let env = try makeDir("a/.venv")
-        _ = try makeFile("a/.venv/pyvenv.cfg")
-        XCTAssertNoThrow(try guardrail.validate(env, category: .pythonEnvs))
+        XCTAssertNoThrow(try guardrail.validate(try makeVenv("good/.venv"), category: .pythonEnvs))
 
-        let bare = try makeDir("b/venv", bytes: 1024)
-        XCTAssertThrowsError(try guardrail.validate(bare, category: .pythonEnvs)) {
-            XCTAssertEqual($0 as? SafetyError, .unexpectedName(bare.path))
+        var bad: [URL] = []
+        bad.append(try makeDir("bare/venv", bytes: 1024))
+        bad.append(try makeVenv("nohome/venv", cfg: "version = 3.12.1\n"))
+        bad.append(try makeVenv("nopython/venv", python: false))
+        bad.append(try makeVenv("nosite/venv", sitePackages: false))
+        let repo = try makeVenv("repo"); try makeDir("repo/.git"); bad.append(repo)
+        let project = try makeVenv("proj/env"); _ = try makeFile("proj/env/setup.py"); bad.append(project)
+        let folderMarker = try makeVenv("dir/venv")
+        try fm.removeItem(at: folderMarker.appendingPathComponent("pyvenv.cfg"))
+        try makeDir("dir/venv/pyvenv.cfg"); bad.append(folderMarker)
+        let linkedMarker = try makeVenv("link/venv")
+        try fm.removeItem(at: linkedMarker.appendingPathComponent("pyvenv.cfg"))
+        let real = try makeFile("real.cfg")
+        try "home = /usr/bin\n".write(to: real, atomically: false, encoding: .utf8)
+        try fm.createSymbolicLink(at: linkedMarker.appendingPathComponent("pyvenv.cfg"), withDestinationURL: real)
+        bad.append(linkedMarker)
+
+        for url in bad {
+            XCTAssertThrowsError(try guardrail.validate(url, category: .pythonEnvs), url.path) {
+                XCTAssertEqual($0 as? SafetyError, .unexpectedName(url.path))
+            }
         }
-        let folderMarker = try makeDir("c/venv")
-        try makeDir("c/venv/pyvenv.cfg")
-        XCTAssertThrowsError(try guardrail.validate(folderMarker, category: .pythonEnvs)) {
-            XCTAssertEqual($0 as? SafetyError, .unexpectedName(folderMarker.path))
-        }
-        let linkedMarker = try makeDir("d/venv")
-        try fm.createSymbolicLink(at: linkedMarker.appendingPathComponent("pyvenv.cfg"), withDestinationURL: try makeFile("real.cfg"))
-        XCTAssertThrowsError(try guardrail.validate(linkedMarker, category: .pythonEnvs)) {
-            XCTAssertEqual($0 as? SafetyError, .unexpectedName(linkedMarker.path))
-        }
+    }
+
+    func testPyvenvHomeKeyAllowsSpacesAroundEquals() throws {
+        XCTAssertTrue(SafetyGuard.isPythonEnvironment(try makeVenv("a/venv", cfg: "home=/usr/bin\n")))
+        XCTAssertTrue(SafetyGuard.isPythonEnvironment(try makeVenv("b/venv", cfg: "version = 3\n  home   =   /opt/py/bin\n")))
+        XCTAssertFalse(SafetyGuard.isPythonEnvironment(try makeVenv("c/venv", cfg: "homepage = x\n# home = y\n")))
     }
 
     func testStandardGuardScopesPythonEnvironmentsToProjectFolders() throws {
         let projects = try makeDir("projects")
-        let inside = try makeDir("projects/app/.venv")
-        _ = try makeFile("projects/app/.venv/pyvenv.cfg")
-        let outside = try makeDir("elsewhere/.venv")
-        _ = try makeFile("elsewhere/.venv/pyvenv.cfg")
+        let inside = try makeVenv("projects/app/.venv")
+        let outside = try makeVenv("elsewhere/.venv")
         let guardrail = SafetyGuard.standard(projectRoots: [projects], locations: Locations(home: try makeDir("home")))
         XCTAssertNoThrow(try guardrail.validate(inside, category: .pythonEnvs))
         XCTAssertThrowsError(try guardrail.validate(outside, category: .pythonEnvs))
@@ -476,9 +517,9 @@ final class HeadroomCoreTests: XCTestCase {
         XCTAssertFalse(WatchedFolders.isAllowed(sandbox, home: home), "a folder that contains the home folder")
         XCTAssertFalse(WatchedFolders.isAllowed(URL(fileURLWithPath: NSHomeDirectory())), "the real home folder")
 
-        let rootLink = sandbox.appendingPathComponent("root-link")
-        try fm.createSymbolicLink(at: rootLink, withDestinationURL: URL(fileURLWithPath: "/"))
-        XCTAssertFalse(WatchedFolders.isAllowed(rootLink, home: home), "a link is never followed")
+        let link = sandbox.appendingPathComponent("link")
+        try fm.createSymbolicLink(at: link, withDestinationURL: try makeDir("target"))
+        XCTAssertFalse(WatchedFolders.isAllowed(link, home: home), "a link is never followed")
 
         XCTAssertTrue(WatchedFolders.isAllowed(try makeDir("home/.surrogent/check-cache"), home: home))
         XCTAssertTrue(WatchedFolders.isAllowed(try makeDir("build-cache"), home: home))
