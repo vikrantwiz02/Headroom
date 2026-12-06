@@ -28,11 +28,15 @@ and, when space runs low, is removed by the low-space autopilot without the owne
 ### `tempFiles` on macOS (owner chose: automatic)
 
 - Roots: `NSTemporaryDirectory()` and `/private/tmp`. Items are direct children only.
-- Each item must be at least 1 MB, and owned by the current user (`/private/tmp` is shared).
+- Each item must be at least 1 MB, owned by the current user (`/private/tmp` is shared), and on the same
+  volume as its temp folder (never a mounted disk, image or share).
 - Age: untouched for at least **24 hours** on macOS. macOS clears `$TMPDIR` items unused for about 3 days
-  itself, so a 7-day rule would never fire. "Untouched" is the newest modification time of the item and,
-  for a folder, of its direct children. Windows keeps its 7 days: Windows does not clear `%TEMP%`, and
-  its users have relied on that.
+  itself, so a 7-day rule would never fire. "Untouched" is the newest modification time anywhere in the
+  item's tree (changed after review: a job writing deep inside a folder keeps it in use). The walk stops
+  after 100,000 entries; an item that big, one that cannot be read in full, or one holding another volume
+  counts as in use and is skipped. Owner and age are checked again just before removal.
+  Windows keeps its 7 days (Windows does not clear `%TEMP%`, and its users have relied on that), with the
+  same whole-tree rule and the same check before removal.
 - Name rule (macOS): not Go leftovers (`go-build*`, `go-link-*`, which belong to `goTemp`), not hidden
   (`.` prefix), not `com.apple.*`, not `TemporaryItems`, not Headroom's own (`app.headroom.Headroom`).
 - Tier: Rebuilt automatically, so Quick clean and the low-space autopilot include it.
@@ -48,6 +52,9 @@ and, when space runs low, is removed by the low-space autopilot without the owne
      followed) plus a `lib/python*/site-packages` folder; Windows `Scripts\python.exe` plus `Lib\site-packages`.
   3. It holds no repository or project markers: no `.git`, `.hg`, `.svn`, `pyproject.toml`, `setup.py`,
      `setup.cfg`, `package.json`, `Cargo.toml`, `go.mod`.
+  4. Its top level holds only `bin`, `lib`, `lib64`, `include`, `share`, `etc`, `Scripts`, `Lib`, `Include`,
+     `pyvenv.cfg`, `.gitignore` and `CACHEDIR.TAG`; anything else (for example `requirements.txt` or `app.py`
+     after `python -m venv .` in a project) means it is not an environment.
   One shared check (`SafetyGuard.isPythonEnvironment` / `IsPythonEnvironment`) is used by the scanner and by validation.
 - Found while walking project folders (the same single walk as `.next` and `node_modules`, same depth
   limit 7). An environment becomes an item and its contents are not walked. Only folders the walk visits
@@ -66,14 +73,29 @@ and, when space runs low, is removed by the low-space autopilot without the owne
 - A list of folders in Settings, "Folders to watch", empty by default, with Add and Remove like project folders.
 - Each direct child of a watched folder that is at least 5 MB is one item (the existing child-folder scanner).
   Files count too, not only folders.
-- Safety: the scope is the watched folders, direct children only. A watched folder itself is never removed.
-  Links are never followed or removed. Hidden names are allowed, because the owner chose the folder.
-- Settings refuses to add a folder that would be dangerous to empty child by child: the file system root,
-  the home folder, any folder that contains the home folder, and system or user folders: `/System`, `/Library`,
-  `/Applications`, `/Users`, `/usr`, `/bin`, `/private` itself, and `~/Documents`, `~/Desktop`, `~/Downloads`, `~/Library`.
-  Windows refuses `C:\`, `C:\Windows`, `C:\Program Files*`, `C:\Users`, the profile folder, and `Documents`, `Desktop`
-  and `Downloads`. The same check runs in the core (`WatchedFolders.isAllowed`), so a value edited by hand in
-  the preferences is also ignored.
+- Safety: the scope is the watched folders, direct children only. A watched folder itself is never removed,
+  and a watched folder inside another is never listed as an item. Links are never followed or removed.
+  Items that are a volume or sit on another volume are never listed or removed. Hidden names are allowed,
+  because the owner chose the folder.
+- Paths are never compared as text for safety (changed after review). macOS compares file identity
+  (device and inode), so `/tmp` and `/private/tmp`, firmlinks such as `/System/Volumes/Data/Users/<me>`,
+  linked parents, `..` and letter case all resolve to the same folder. Windows compares final paths from
+  `GetFinalPathNameByHandle` (short names and junctions expanded), refuses `\\?\` and `\\.\` paths outright,
+  and refuses an item with a link or junction anywhere between its root and itself.
+- Settings refuses to add a folder that would be dangerous to empty child by child, and the same check runs
+  in the core (`WatchedFolders.isAllowed`), so a value edited by hand in the preferences is ignored and shown
+  as "Ignored" in Settings. Refused on both platforms: links, missing folders, volume and drive roots, the
+  home or profile folder, any project folder, any folder already covered by a category, and any folder that
+  contains one of those.
+  - macOS also: `/System` and everything under it; `/Library`, `/Library/Caches`, `/Applications`, `/Users`,
+    `/usr`, `/usr/local`, `/bin`, `/sbin`, `/private`, `/private/var`, `/private/var/folders`, `/etc`, `/var`,
+    `/opt`, `/opt/homebrew`, `/Volumes`, `/cores`, `/dev`; `~/Documents`, `~/Desktop`, `~/Downloads`,
+    `~/Pictures`, `~/Music`, `~/Movies`, `~/Public`; `~/Library` and everything under it except folders inside
+    `~/Library/Caches`; and the category folders `$TMPDIR`, `/private/tmp`, `~/.cache` and `~/Library/Caches`.
+  - Windows also: `C:\Windows`, `C:\Users`, `C:\ProgramData`, every `Program Files*` folder at a drive root,
+    the profile's `Documents`, `Desktop`, `Downloads`, `Pictures`, `Music`, `Videos`, `AppData` (and its `Local`
+    and `Roaming`), `OneDrive` and `OneDrive*` folders, `%APPDATA%`, `%LOCALAPPDATA%`, `%TEMP%` and
+    `%USERPROFILE%\.cache`.
 - Consequence text: "Removed for good. Only watch folders whose contents can be recreated."
 
 ## Shared spec
