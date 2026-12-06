@@ -77,6 +77,9 @@ and, when space runs low, is removed by the low-space autopilot without the owne
   and a watched folder inside another is never listed as an item. Links are never followed or removed.
   Items that are a volume or sit on another volume are never listed or removed. Hidden names are allowed,
   because the owner chose the folder.
+- The guard records each scope root's identity when it is built (just before a clean) and compares items
+  against that record; a root that is, or since became, a link, or was replaced, refuses its items.
+  Every item is validated again immediately before it is removed.
 - Paths are never compared as text for safety (changed after review). macOS compares file identity
   (device and inode), so `/tmp` and `/private/tmp`, firmlinks such as `/System/Volumes/Data/Users/<me>`,
   linked parents, `..` and letter case all resolve to the same folder. Windows compares final paths from
@@ -84,7 +87,9 @@ and, when space runs low, is removed by the low-space autopilot without the owne
   and refuses an item with a link or junction anywhere between its root and itself.
 - Settings refuses to add a folder that would be dangerous to empty child by child, and the same check runs
   in the core (`WatchedFolders.isAllowed`), so a value edited by hand in the preferences is ignored and shown
-  as "Ignored" in Settings. Refused on both platforms: links, missing folders, volume and drive roots, the
+  as "Ignored" in Settings. On macOS a watched folder must also belong to the user and must not be, or be inside,
+  a world-writable or sticky folder such as `/private/tmp` (Windows does not check ownership).
+  Refused on both platforms: links, missing folders, volume and drive roots, the
   home or profile folder, any project folder, any folder already covered by a category, and any folder that
   contains one of those.
   - macOS also: `/System` and everything under it; `/Library`, `/Library/Caches`, `/Applications`, `/Users`,

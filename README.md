@@ -85,6 +85,7 @@ Every delete passes a guard first. An item is skipped, and you are told why, if 
 
 - It is a symbolic link, or on Windows a junction, or on Windows there is one between its folder and itself.
 - It is a disk of its own, or on another disk than the folder holding it.
+- The folder it is in is, or has become, a link, or was replaced since the clean started.
 - Its name doesn't match its category (for example, a `node_modules` item that isn't named `node_modules`).
 - It is outside the folders its own category is allowed to touch. Each category has its own folders: a Downloads file can never be removed through the node_modules category.
 - It is one of the watched folders itself, rather than something inside it.
