@@ -6,6 +6,7 @@ struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @State private var openAtLogin = LoginItem.isEnabled
     @State private var loginMessage: String?
+    @State private var watchMessage: String?
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
@@ -62,7 +63,38 @@ struct SettingsView: View {
             } header: {
                 Text("Project folders")
             } footer: {
-                Text("Headroom looks for node_modules and .next folders inside these folders. It never deletes anything outside them, your temp folder, or tool caches.")
+                Text("Headroom looks for node_modules folders, .next folders and Python environments inside these folders. It never deletes anything outside them, your temp folder, tool caches, or the folders you watch.")
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            Section {
+                ForEach(prefs.watchedFolders, id: \.self) { folder in
+                    HStack {
+                        Image(systemName: "folder").foregroundStyle(.secondary)
+                        Text(Format.abbreviate(folder))
+                        Spacer()
+                        if !WatchedFolders.isAllowed(URL(fileURLWithPath: folder)) {
+                            Text("Ignored").font(.caption).foregroundStyle(.secondary)
+                                .help("Headroom never watches this folder.")
+                        }
+                        Button {
+                            prefs.watchedFolders.removeAll { $0 == folder }
+                            watchMessage = nil
+                            Task { await model.scanAll() }
+                        } label: { Image(systemName: "minus.circle") }
+                        .buttonStyle(.borderless)
+                        .help("Stop watching this folder")
+                    }
+                }
+                Button("Add folder…", action: addWatchedFolder)
+                if let watchMessage {
+                    Text(watchMessage).font(.caption).foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("Folders to watch")
+            } footer: {
+                Text("Each file or folder over 5 MB directly inside these folders is listed under Folders you choose, for you to review. They are removed for good, so only watch folders whose contents can be recreated, such as a tool's own cache.")
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -92,5 +124,24 @@ struct SettingsView: View {
         let new = panel.urls.map(\.path).filter { !model.prefs.projectRoots.contains($0) }
         model.prefs.projectRoots += new
         Task { await model.scanAll() }
+    }
+
+    private func addWatchedFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = true
+        panel.prompt = "Watch"
+        panel.message = "Choose folders whose contents can be recreated, such as a tool's own cache."
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK else { return }
+        let refused = panel.urls.filter { !WatchedFolders.isAllowed($0) }
+        let new = panel.urls.filter { WatchedFolders.isAllowed($0) }.map(\.path)
+            .filter { !model.prefs.watchedFolders.contains($0) }
+        model.prefs.watchedFolders += new
+        watchMessage = refused.isEmpty ? nil
+            : "Not added: \(ListFormatter.localizedString(byJoining: refused.map { Format.abbreviate($0.path) })). "
+            + "Headroom never watches system folders, your home folder, or Documents, Desktop, Downloads and Library."
+        if !new.isEmpty { Task { await model.scanAll() } }
     }
 }

@@ -9,6 +9,7 @@ final class Preferences {
     private let defaults = UserDefaults.standard
 
     var projectRoots: [String] { didSet { defaults.set(projectRoots, forKey: "projectRoots") } }
+    var watchedFolders: [String] { didSet { defaults.set(watchedFolders, forKey: "watchedFolders") } }
     var lowSpaceGB: Int { didSet { defaults.set(lowSpaceGB, forKey: "lowSpaceGB") } }
     var autoCleanGoTemp: Bool { didSet { defaults.set(autoCleanGoTemp, forKey: "autoCleanGoTemp") } }
     var autoCleanWhenLow: Bool { didSet { defaults.set(autoCleanWhenLow, forKey: "autoCleanWhenLow") } }
@@ -25,6 +26,7 @@ final class Preferences {
             .map { home.appendingPathComponent($0).path }
             .filter { FileManager.default.fileExists(atPath: $0) }
         projectRoots = defaults.stringArray(forKey: "projectRoots") ?? suggested
+        watchedFolders = defaults.stringArray(forKey: "watchedFolders") ?? []
         lowSpaceGB = defaults.object(forKey: "lowSpaceGB") as? Int ?? 20
         autoCleanGoTemp = defaults.object(forKey: "autoCleanGoTemp") as? Bool ?? true
         autoCleanWhenLow = defaults.object(forKey: "autoCleanWhenLow") as? Bool ?? false
@@ -37,6 +39,11 @@ final class Preferences {
     }
 
     var lowSpaceBytes: Int64 { Int64(lowSpaceGB) * 1_000_000_000 }
+
+    /// Folders to watch without the ones Headroom refuses, such as a dangerous folder edited into the preferences by hand.
+    var allowedWatchedFolders: [URL] {
+        watchedFolders.map { URL(fileURLWithPath: $0) }.filter { WatchedFolders.isAllowed($0) }
+    }
 }
 
 /// Pages of the main window.
@@ -179,7 +186,8 @@ final class AppModel {
     }
 
     private func scan(groups: [[CategoryID]]) async {
-        let plan = ScanPlan(projectRoots: prefs.projectRoots.map { URL(fileURLWithPath: $0) })
+        let plan = ScanPlan(projectRoots: prefs.projectRoots.map { URL(fileURLWithPath: $0) },
+                            watchedRoots: prefs.allowedWatchedFolders)
         for group in groups { scanning.formUnion(group) }
         await withTaskGroup(of: ([CategoryID], [CategoryScan]).self) { tasks in
             for group in groups {
@@ -209,7 +217,8 @@ final class AppModel {
         busy.formUnion(categories)
         if !automatic { banner = nil }
 
-        let cleaner = Cleaner(guardrail: SafetyGuard.standard(projectRoots: prefs.projectRoots.map { URL(fileURLWithPath: $0) }))
+        let cleaner = Cleaner(guardrail: SafetyGuard.standard(projectRoots: prefs.projectRoots.map { URL(fileURLWithPath: $0) },
+                                                              watchedRoots: prefs.allowedWatchedFolders))
         let result = await Task.detached { cleaner.clean(targets) }.value
 
         // Drop what is gone; tools that clean themselves may leave some behind, so measure those again.
