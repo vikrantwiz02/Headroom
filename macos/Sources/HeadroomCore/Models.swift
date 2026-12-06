@@ -33,17 +33,20 @@ public enum CategoryID: String, Sendable, CaseIterable, Codable, Hashable {
     case goModules
     case packageCaches
     case xcodeDerivedData
+    case tempFiles
     case nodeModules
+    case pythonEnvs
     case appCaches
     case toolCaches
     case xcodeArchives
     case largeDownloads
+    case watchedFolders
 
     public var tier: Tier {
         switch self {
         case .goTemp: .automatic
-        case .nextBuild, .goCache, .goModules, .packageCaches, .xcodeDerivedData: .oneClick
-        case .nodeModules, .appCaches, .toolCaches, .xcodeArchives, .largeDownloads: .review
+        case .nextBuild, .goCache, .goModules, .packageCaches, .xcodeDerivedData, .tempFiles: .oneClick
+        case .nodeModules, .pythonEnvs, .appCaches, .toolCaches, .xcodeArchives, .largeDownloads, .watchedFolders: .review
         }
     }
 
@@ -55,11 +58,14 @@ public enum CategoryID: String, Sendable, CaseIterable, Codable, Hashable {
         case .goModules: "Go module downloads"
         case .packageCaches: "Package caches"
         case .xcodeDerivedData: "Xcode build data"
+        case .tempFiles: "Old temp files"
         case .nodeModules: "node_modules folders"
+        case .pythonEnvs: "Python environments"
         case .appCaches: "App caches"
         case .toolCaches: "Tool caches"
         case .xcodeArchives: "Xcode archives"
         case .largeDownloads: "Large downloads"
+        case .watchedFolders: "Folders you choose"
         }
     }
 
@@ -72,11 +78,14 @@ public enum CategoryID: String, Sendable, CaseIterable, Codable, Hashable {
         case .goModules: "Source of Go dependencies"
         case .packageCaches: "npm, pnpm, Homebrew, pip, Playwright"
         case .xcodeDerivedData: "Build products and indexes"
+        case .tempFiles: "Temp files untouched for a day"
         case .nodeModules: "Installed JavaScript dependencies"
+        case .pythonEnvs: "venv folders in your projects"
         case .appCaches: "Files apps keep to load faster"
         case .toolCaches: "Caches in ~/.cache"
         case .xcodeArchives: "Builds kept for App Store uploads"
         case .largeDownloads: "Files over 100 MB in Downloads"
+        case .watchedFolders: "Big items in the folders you watch"
         }
     }
 
@@ -89,11 +98,14 @@ public enum CategoryID: String, Sendable, CaseIterable, Codable, Hashable {
         case .goModules: "Downloaded again on your next Go build."
         case .packageCaches: "Downloaded again the next time a tool needs them."
         case .xcodeDerivedData: "Recreated on your next Xcode build."
+        case .tempFiles: "Apps create new temp files when they need them."
         case .nodeModules: "Run npm, pnpm or yarn install before working in that project again."
+        case .pythonEnvs: "Create it again and reinstall its packages before working in that project."
         case .appCaches: "Apps rebuild them; quit an app first for the cleanest result."
         case .toolCaches: "Tools download or rebuild them when needed."
         case .xcodeArchives: "You can no longer re-upload or symbolicate those builds."
         case .largeDownloads: "Moved to the Trash, so you can still put them back."
+        case .watchedFolders: "Removed for good. Only watch folders whose contents can be recreated."
         }
     }
 
@@ -105,11 +117,14 @@ public enum CategoryID: String, Sendable, CaseIterable, Codable, Hashable {
         case .goModules: "arrow.down.circle"
         case .packageCaches: "archivebox"
         case .xcodeDerivedData: "hammer"
+        case .tempFiles: "clock.arrow.circlepath"
         case .nodeModules: "cube"
+        case .pythonEnvs: "terminal"
         case .appCaches: "app.badge"
         case .toolCaches: "wrench.and.screwdriver"
         case .xcodeArchives: "tray.full"
         case .largeDownloads: "arrow.down.doc"
+        case .watchedFolders: "eye"
         }
     }
 }

@@ -241,6 +241,280 @@ final class HeadroomCoreTests: XCTestCase {
         XCTAssertEqual(a.failures, ["oops"])
     }
 
+    // MARK: Version 1.3: old temp files, Python environments, folders to watch
+
+    /// A folder (or file, with `file: true`) whose own and children's modification dates are `age` seconds ago.
+    @discardableResult
+    func makeOld(_ relative: String, bytes: Int, age: TimeInterval, file: Bool = false) throws -> URL {
+        let url = sandbox.appendingPathComponent(relative)
+        if file {
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(repeating: 7, count: bytes).write(to: url)
+        } else {
+            try makeDir(relative, bytes: bytes)
+            if bytes > 0 { try setAge(url.appendingPathComponent("blob.bin"), age) }
+        }
+        try setAge(url, age)
+        return url
+    }
+
+    func makeFile(_ relative: String, bytes: Int = 16) throws -> URL {
+        let url = sandbox.appendingPathComponent(relative)
+        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(repeating: 1, count: bytes).write(to: url)
+        return url
+    }
+
+    let day: TimeInterval = 24 * 3600
+    let big = 2_000_000
+
+    func testTempFilesScannerUsesTheOneDayAgeBoundary() throws {
+        let temp = try makeDir("T")
+        try makeOld("T/tmp.old", bytes: big, age: day + 60)
+        try makeOld("T/tmp.almost", bytes: big, age: day - 60)
+        try makeOld("T/old.log", bytes: big, age: day + 60, file: true)
+        // The folder itself is old, but something directly inside it changed recently.
+        let busy = try makeOld("T/tmp.busy", bytes: big, age: 3 * day)
+        try Data(repeating: 1, count: 10).write(to: busy.appendingPathComponent("fresh.txt"))
+        try setAge(busy, 3 * day)
+        let scan = TempFilesScanner(directories: [temp]).scan()
+        XCTAssertEqual(scan.items.map(\.name).sorted(), ["old.log", "tmp.old"])
+        XCTAssertTrue(scan.items.allSatisfy { $0.category == .tempFiles && $0.action == .remove })
+    }
+
+    func testTempFilesScannerSkipsSmallItems() throws {
+        let temp = try makeDir("T")
+        try makeOld("T/tmp.big", bytes: big, age: 2 * day)
+        try makeOld("T/tmp.small", bytes: 500_000, age: 2 * day)
+        try makeOld("T/small.log", bytes: 500_000, age: 2 * day, file: true)
+        XCTAssertEqual(TempFilesScanner(directories: [temp]).scan().items.map(\.name), ["tmp.big"])
+    }
+
+    func testTempFilesScannerSkipsItemsOwnedBySomeoneElse() throws {
+        let temp = try makeDir("T")
+        try makeOld("T/tmp.mine", bytes: big, age: 2 * day)
+        XCTAssertEqual(TempFilesScanner(directories: [temp]).scan().items.count, 1)
+        XCTAssertTrue(TempFilesScanner(directories: [temp], ownerID: getuid() + 1).scan().items.isEmpty)
+    }
+
+    func testTempFilesScannerFollowsTheNameRule() throws {
+        let temp = try makeDir("T")
+        for name in ["tmp.yYN0WzyzD2", "go-build123", "go-link-456", ".hidden", "com.apple.Safari", "TemporaryItems",
+                     "app.headroom.Headroom"] {
+            try makeOld("T/\(name)", bytes: big, age: 2 * day)
+        }
+        XCTAssertEqual(TempFilesScanner(directories: [temp]).scan().items.map(\.name), ["tmp.yYN0WzyzD2"])
+    }
+
+    func testTempFilesScannerSkipsLinks() throws {
+        let temp = try makeDir("T")
+        let target = try makeOld("elsewhere", bytes: big, age: 2 * day)
+        try fm.createSymbolicLink(at: temp.appendingPathComponent("tmp.link"), withDestinationURL: target)
+        XCTAssertTrue(TempFilesScanner(directories: [temp]).scan().items.isEmpty)
+    }
+
+    func testTempFilesScannerLooksInBothRoots() throws {
+        let userTemp = try makeDir("var-T")
+        let sharedTemp = try makeDir("private-tmp")
+        try makeOld("var-T/tmp.one", bytes: big, age: 2 * day)
+        try makeOld("private-tmp/repo-copy", bytes: big, age: 2 * day)
+        let scan = TempFilesScanner(directories: [userTemp, sharedTemp]).scan()
+        XCTAssertEqual(scan.items.map(\.name).sorted(), ["repo-copy", "tmp.one"])
+        XCTAssertEqual(Set(scan.items.compactMap(\.detail)),
+                       [userTemp.appendingPathComponent("tmp.one").path, sharedTemp.appendingPathComponent("repo-copy").path])
+    }
+
+    func testTempFilesAreRebuiltAutomaticallySoQuickCleanIncludesThem() {
+        XCTAssertEqual(CategoryID.tempFiles.tier, .oneClick)
+        XCTAssertEqual(CategoryID.tempFiles.title, "Old temp files")
+        XCTAssertEqual(CategoryID.tempFiles.summary, "Temp files untouched for a day")
+        XCTAssertEqual(CategoryID.pythonEnvs.tier, .review)
+        XCTAssertEqual(CategoryID.pythonEnvs.consequence, "Create it again and reinstall its packages before working in that project.")
+        XCTAssertEqual(CategoryID.watchedFolders.tier, .review)
+        XCTAssertEqual(CategoryID.watchedFolders.consequence, "Removed for good. Only watch folders whose contents can be recreated.")
+    }
+
+    func testStandardGuardScopesTempFilesToBothRootsAndChecksAgeAndName() throws {
+        let userTemp = try makeDir("var-T")
+        let sharedTemp = try makeDir("private-tmp")
+        let locations = Locations(home: try makeDir("home"), temp: userTemp, sharedTemp: sharedTemp)
+        let guardrail = SafetyGuard.standard(projectRoots: [], locations: locations)
+        XCTAssertNoThrow(try guardrail.validate(try makeOld("var-T/tmp.a", bytes: 10, age: 2 * day), category: .tempFiles))
+        XCTAssertNoThrow(try guardrail.validate(try makeOld("private-tmp/tmp.b", bytes: 10, age: 2 * day), category: .tempFiles))
+        let fresh = try makeDir("private-tmp/tmp.fresh", bytes: 10)
+        XCTAssertThrowsError(try guardrail.validate(fresh, category: .tempFiles)) {
+            XCTAssertEqual($0 as? SafetyError, .recentlyUsed(fresh.path))
+        }
+        let deeper = try makeOld("private-tmp/tmp.b/inner", bytes: 10, age: 2 * day)
+        XCTAssertThrowsError(try guardrail.validate(deeper, category: .tempFiles)) {
+            XCTAssertEqual($0 as? SafetyError, .outsideAllowedRoots(deeper.path))
+        }
+        let go = try makeOld("var-T/go-build1", bytes: 10, age: 2 * day)
+        XCTAssertThrowsError(try guardrail.validate(go, category: .tempFiles)) {
+            XCTAssertEqual($0 as? SafetyError, .unexpectedName(go.path))
+        }
+        XCTAssertThrowsError(try guardrail.validate(sharedTemp, category: .tempFiles))
+    }
+
+    func testProjectScannerFindsPythonEnvironmentsByMarker() throws {
+        try makeDir("api/venv/lib/python3.12/site-packages/node_modules", bytes: 1024)
+        _ = try makeFile("api/venv/pyvenv.cfg")
+        _ = try makeFile("web/.venv/pyvenv.cfg")
+        _ = try makeFile("tool/env-3.11/pyvenv.cfg", bytes: 2048)
+        let result = ProjectScanner(roots: [sandbox]).scan()
+        XCTAssertEqual(result.pythonEnvs.items.map(\.name).sorted(), ["api", "tool", "web"])
+        let api = try XCTUnwrap(result.pythonEnvs.items.first { $0.name == "api" })
+        XCTAssertEqual(api.detail.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path },
+                       sandbox.appendingPathComponent("api/venv").resolvingSymlinksInPath().path)
+        XCTAssertEqual(api.category, .pythonEnvs)
+        XCTAssertTrue(result.nodeModules.items.isEmpty, "the contents of an environment are not searched")
+    }
+
+    func testProjectScannerSkipsVenvWithoutMarkerAndDoesNotDescend() throws {
+        try makeDir("old/venv/node_modules", bytes: 1024)
+        _ = try makeFile("old/venv/nested/pyvenv.cfg")
+        try makeDir("other/.venv/inner/node_modules", bytes: 1024)
+        let result = ProjectScanner(roots: [sandbox]).scan()
+        XCTAssertTrue(result.pythonEnvs.items.isEmpty)
+        XCTAssertTrue(result.nodeModules.items.isEmpty)
+    }
+
+    func testProjectScannerIgnoresLinkedMarker() throws {
+        let real = try makeFile("real.cfg")
+        try makeDir("proj/venv")
+        try fm.createSymbolicLink(at: sandbox.appendingPathComponent("proj/venv/pyvenv.cfg"), withDestinationURL: real)
+        XCTAssertTrue(ProjectScanner(roots: [sandbox]).scan().pythonEnvs.items.isEmpty)
+    }
+
+    func testPythonEnvironmentLastUsedIncludesProjectFiles() throws {
+        let env = try makeOld("proj/.venv", bytes: 1024, age: 30 * day)
+        let cfg = try makeFile("proj/.venv/pyvenv.cfg")
+        try setAge(cfg, 30 * day)
+        try setAge(env, 30 * day)
+        try setAge(try makeFile("proj/pyproject.toml"), 20 * day)
+        try setAge(try makeFile("proj/requirements-dev.txt"), 2 * day)
+        try setAge(try makeFile("proj/notes.txt"), 0) // not a Python project file
+        let item = try XCTUnwrap(ProjectScanner(roots: [sandbox]).scan().pythonEnvs.items.first)
+        let lastUsed = try XCTUnwrap(item.lastUsed)
+        XCTAssertEqual(lastUsed.timeIntervalSinceNow, -2 * day, accuracy: 5)
+    }
+
+    func testGuardRequiresPyvenvCfgForPythonEnvironments() throws {
+        let guardrail = SafetyGuard(allowedRoots: [sandbox])
+        let env = try makeDir("a/.venv")
+        _ = try makeFile("a/.venv/pyvenv.cfg")
+        XCTAssertNoThrow(try guardrail.validate(env, category: .pythonEnvs))
+
+        let bare = try makeDir("b/venv", bytes: 1024)
+        XCTAssertThrowsError(try guardrail.validate(bare, category: .pythonEnvs)) {
+            XCTAssertEqual($0 as? SafetyError, .unexpectedName(bare.path))
+        }
+        let folderMarker = try makeDir("c/venv")
+        try makeDir("c/venv/pyvenv.cfg")
+        XCTAssertThrowsError(try guardrail.validate(folderMarker, category: .pythonEnvs)) {
+            XCTAssertEqual($0 as? SafetyError, .unexpectedName(folderMarker.path))
+        }
+        let linkedMarker = try makeDir("d/venv")
+        try fm.createSymbolicLink(at: linkedMarker.appendingPathComponent("pyvenv.cfg"), withDestinationURL: try makeFile("real.cfg"))
+        XCTAssertThrowsError(try guardrail.validate(linkedMarker, category: .pythonEnvs)) {
+            XCTAssertEqual($0 as? SafetyError, .unexpectedName(linkedMarker.path))
+        }
+    }
+
+    func testStandardGuardScopesPythonEnvironmentsToProjectFolders() throws {
+        let projects = try makeDir("projects")
+        let inside = try makeDir("projects/app/.venv")
+        _ = try makeFile("projects/app/.venv/pyvenv.cfg")
+        let outside = try makeDir("elsewhere/.venv")
+        _ = try makeFile("elsewhere/.venv/pyvenv.cfg")
+        let guardrail = SafetyGuard.standard(projectRoots: [projects], locations: Locations(home: try makeDir("home")))
+        XCTAssertNoThrow(try guardrail.validate(inside, category: .pythonEnvs))
+        XCTAssertThrowsError(try guardrail.validate(outside, category: .pythonEnvs))
+    }
+
+    func testStandardGuardScopesWatchedFoldersToDirectChildren() throws {
+        let watched = try makeDir("watched")
+        let child = try makeDir("watched/.hidden-cache", bytes: 1024)
+        let file = try makeFile("watched/3f9a2b", bytes: 1024)
+        let deeper = try makeDir("watched/.hidden-cache/inner", bytes: 1024)
+        let link = watched.appendingPathComponent("link")
+        try fm.createSymbolicLink(at: link, withDestinationURL: try makeDir("target"))
+        let locations = Locations(home: try makeDir("home"))
+        let guardrail = SafetyGuard.standard(projectRoots: [], watchedRoots: [watched], locations: locations)
+        XCTAssertNoThrow(try guardrail.validate(child, category: .watchedFolders))
+        XCTAssertNoThrow(try guardrail.validate(file, category: .watchedFolders))
+        XCTAssertThrowsError(try guardrail.validate(deeper, category: .watchedFolders)) {
+            XCTAssertEqual($0 as? SafetyError, .outsideAllowedRoots(deeper.path))
+        }
+        XCTAssertThrowsError(try guardrail.validate(watched, category: .watchedFolders)) {
+            XCTAssertEqual($0 as? SafetyError, .isRoot(watched.path))
+        }
+        XCTAssertThrowsError(try guardrail.validate(link, category: .watchedFolders)) {
+            XCTAssertEqual($0 as? SafetyError, .symlink(link.path))
+        }
+        // Without watched folders nothing is in scope.
+        XCTAssertThrowsError(try SafetyGuard.standard(projectRoots: [], locations: locations).validate(child, category: .watchedFolders))
+    }
+
+    func testStandardGuardIgnoresRefusedWatchedFolders() throws {
+        let home = try makeDir("home")
+        let child = try makeDir("home/stuff", bytes: 1024)
+        let guardrail = SafetyGuard.standard(projectRoots: [], watchedRoots: [home], locations: Locations(home: home))
+        XCTAssertThrowsError(try guardrail.validate(child, category: .watchedFolders))
+    }
+
+    func testWatchedFoldersRefuseDangerousFolders() throws {
+        let home = try makeDir("home")
+        for path in ["/", "/System", "/Library", "/Applications", "/Users", "/usr", "/bin", "/private"] {
+            XCTAssertFalse(WatchedFolders.isAllowed(URL(fileURLWithPath: path), home: home), path)
+        }
+        for name in ["Documents", "Desktop", "Downloads", "Library"] {
+            let url = try makeDir("home/\(name)")
+            XCTAssertFalse(WatchedFolders.isAllowed(url, home: home), name)
+        }
+        XCTAssertFalse(WatchedFolders.isAllowed(home, home: home), "the home folder")
+        XCTAssertFalse(WatchedFolders.isAllowed(sandbox, home: home), "a folder that contains the home folder")
+        XCTAssertFalse(WatchedFolders.isAllowed(URL(fileURLWithPath: NSHomeDirectory())), "the real home folder")
+
+        let rootLink = sandbox.appendingPathComponent("root-link")
+        try fm.createSymbolicLink(at: rootLink, withDestinationURL: URL(fileURLWithPath: "/"))
+        XCTAssertFalse(WatchedFolders.isAllowed(rootLink, home: home), "a link is never followed")
+
+        XCTAssertTrue(WatchedFolders.isAllowed(try makeDir("home/.surrogent/check-cache"), home: home))
+        XCTAssertTrue(WatchedFolders.isAllowed(try makeDir("build-cache"), home: home))
+        XCTAssertTrue(WatchedFolders.isAllowed(try makeDir("home/Documents/scratch"), home: home), "inside Documents is fine")
+    }
+
+    func testChildFolderScannerCanIncludeFiles() throws {
+        let parent = try makeDir("watched")
+        try makeDir("watched/big-folder", bytes: 64 * 1024)
+        _ = try makeFile("watched/big.bin", bytes: 64 * 1024)
+        _ = try makeFile("watched/small.bin", bytes: 1024)
+        let folders = ChildFolderScanner(category: .watchedFolders, parent: parent, minimumBytes: 32 * 1024).scan()
+        XCTAssertEqual(folders.items.map(\.name), ["big-folder"])
+        let all = ChildFolderScanner(category: .watchedFolders, parent: parent, minimumBytes: 32 * 1024, includeFiles: true).scan()
+        XCTAssertEqual(all.items.map(\.name).sorted(), ["big-folder", "big.bin"])
+    }
+
+    func testScanPlanScansEveryAllowedWatchedFolder() throws {
+        let home = try makeDir("home")
+        try makeDir("one/.cache", bytes: 6_000_000)
+        _ = try makeFile("two/run.tar", bytes: 6_000_000)
+        try makeDir("two/tiny", bytes: 1024)
+        try makeDir("home/in-home", bytes: 6_000_000) // home itself is refused, so this is never listed
+        let plan = ScanPlan(projectRoots: [], watchedRoots: [sandbox.appendingPathComponent("one"),
+                                                             sandbox.appendingPathComponent("two"), home],
+                            locations: Locations(home: home))
+        let scans = plan.scan(ScanPlan.group(for: .watchedFolders))
+        XCTAssertEqual(scans.map(\.id), [.watchedFolders])
+        XCTAssertEqual(scans[0].items.map(\.name).sorted(), [".cache", "run.tar"])
+    }
+
+    func testPythonEnvironmentsShareTheProjectWalk() {
+        XCTAssertEqual(ScanPlan.group(for: .pythonEnvs), [.nextBuild, .nodeModules, .pythonEnvs])
+        XCTAssertEqual(ScanPlan.group(for: .tempFiles), [.tempFiles])
+    }
+
     // MARK: Shared spec
 
     /// The same cases run in the Windows test suite, so both apps follow one set of rules.

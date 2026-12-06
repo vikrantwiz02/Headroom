@@ -9,6 +9,16 @@ private func isDirectory(_ url: URL) -> Bool {
     return v?.isDirectory == true && v?.isSymbolicLink != true
 }
 
+private func isRegularFile(_ url: URL) -> Bool {
+    let v = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+    return v?.isRegularFile == true && v?.isSymbolicLink != true
+}
+
+/// The user ID that owns the item itself (a link is not followed).
+func ownerAccountID(_ url: URL) -> UInt32? {
+    ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.ownerAccountID] as? NSNumber)?.uint32Value
+}
+
 /// Folders that interrupted `go build` / `go test` runs leave in the temp folder.
 public struct GoTempScanner: Sendable {
     public let tempDirectory: URL
@@ -30,6 +40,57 @@ public struct GoTempScanner: Sendable {
                                  bytes: DirectorySize.allocatedBytes(of: url), lastUsed: modified)
         }
         return CategoryScan(id: .goTemp, items: items)
+    }
+}
+
+/// Your own items in the temp folders that nothing has touched for a day. macOS clears `$TMPDIR` items
+/// unused for about three days by itself, so a longer rule would never fire.
+public struct TempFilesScanner: Sendable {
+    public static let defaultMinimumAge: TimeInterval = 24 * 3600
+    public static var defaultDirectories: [URL] {
+        [URL(fileURLWithPath: NSTemporaryDirectory()), URL(fileURLWithPath: "/private/tmp")]
+    }
+
+    public let directories: [URL]
+    public let minimumAge: TimeInterval
+    public let minimumBytes: Int64
+    /// Only items owned by this user are listed; `/private/tmp` is shared by every user.
+    public let ownerID: UInt32
+
+    public init(directories: [URL] = TempFilesScanner.defaultDirectories, minimumAge: TimeInterval = defaultMinimumAge,
+                minimumBytes: Int64 = 1_000_000, ownerID: UInt32 = getuid()) {
+        self.directories = directories
+        self.minimumAge = minimumAge
+        self.minimumBytes = minimumBytes
+        self.ownerID = ownerID
+    }
+
+    public func scan(now: Date = Date()) -> CategoryScan {
+        var seenDirectories = Set<String>()
+        var items: [CleanableItem] = []
+        for directory in directories where seenDirectories.insert(directory.resolvingSymlinksInPath().path).inserted {
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+            for name in names where SafetyGuard.nameMatches(name, category: .tempFiles) {
+                let url = directory.appendingPathComponent(name)
+                guard isDirectory(url) || isRegularFile(url), ownerAccountID(url) == ownerID,
+                      let touched = Self.lastTouched(url), now.timeIntervalSince(touched) >= minimumAge else { continue }
+                let bytes = DirectorySize.allocatedBytes(of: url)
+                guard bytes >= minimumBytes else { continue }
+                items.append(CleanableItem(category: .tempFiles, url: url, name: name, detail: url.path,
+                                           bytes: bytes, lastUsed: touched))
+            }
+        }
+        return CategoryScan(id: .tempFiles, items: items)
+    }
+
+    /// Newest modification of the item and, for a folder, of everything directly inside it.
+    /// Nil when that cannot be read, so the item is left alone.
+    public static func lastTouched(_ url: URL) -> Date? {
+        guard let own = modificationDate(url) else { return nil }
+        guard isDirectory(url) else { return own }
+        guard let children = try? FileManager.default.contentsOfDirectory(
+            at: url, includingPropertiesForKeys: [.contentModificationDateKey]) else { return nil }
+        return ([own] + children.compactMap(modificationDate)).max()
     }
 }
 
@@ -92,7 +153,7 @@ public struct PackageCacheScanner: Sendable {
     }
 }
 
-/// Walks project folders once and finds both `.next` build output and `node_modules` folders.
+/// Walks project folders once and finds `.next` build output, `node_modules` folders and Python environments.
 public struct ProjectScanner: Sendable {
     public let roots: [URL]
     public let maxDepth: Int
@@ -108,10 +169,13 @@ public struct ProjectScanner: Sendable {
     static let skipped: Set<String> = [".git", "Library", "venv", ".venv", "target", "dist", "build", ".turbo",
                                        "__pycache__", ".gradle", "Pods", "DerivedData", ".cache"]
     static let lockfiles = ["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lockb", "package.json"]
+    /// Project files whose changes count as using a Python environment, besides `requirements*.txt`.
+    static let pythonProjectFiles = ["pyproject.toml", "poetry.lock", "uv.lock", "Pipfile.lock"]
 
-    public func scan(now: Date = Date()) -> (next: CategoryScan, nodeModules: CategoryScan) {
+    public func scan(now: Date = Date()) -> (next: CategoryScan, nodeModules: CategoryScan, pythonEnvs: CategoryScan) {
         var nextItems: [CleanableItem] = []
         var moduleItems: [CleanableItem] = []
+        var envItems: [CleanableItem] = []
         let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey]
 
         for root in roots where isDirectory(root) {
@@ -141,12 +205,30 @@ public struct ProjectScanner: Sendable {
                                                      detail: project.path, bytes: DirectorySize.allocatedBytes(of: url),
                                                      lastUsed: dates.compactMap { $0 }.max()))
                 default:
-                    if Self.skipped.contains(name) { walker.skipDescendants() }
+                    // Checked before the skip list, so `venv` and `.venv` are skipped only without a pyvenv.cfg.
+                    if SafetyGuard.hasPythonEnvMarker(url) {
+                        walker.skipDescendants()
+                        envItems.append(CleanableItem(category: .pythonEnvs, url: url, name: project.lastPathComponent,
+                                                      detail: url.path, bytes: DirectorySize.allocatedBytes(of: url),
+                                                      lastUsed: Self.pythonLastUsed(environment: url, project: project)))
+                    } else if Self.skipped.contains(name) {
+                        walker.skipDescendants()
+                    }
                 }
             }
         }
         return (CategoryScan(id: .nextBuild, items: nextItems),
-                CategoryScan(id: .nodeModules, items: moduleItems))
+                CategoryScan(id: .nodeModules, items: moduleItems),
+                CategoryScan(id: .pythonEnvs, items: envItems))
+    }
+
+    /// Newest of the environment folder, its pyvenv.cfg and the project's dependency files.
+    static func pythonLastUsed(environment: URL, project: URL) -> Date? {
+        let requirements = ((try? FileManager.default.contentsOfDirectory(atPath: project.path)) ?? [])
+            .filter { $0.hasPrefix("requirements") && $0.hasSuffix(".txt") }
+        let files = [environment, environment.appendingPathComponent("pyvenv.cfg")]
+            + (pythonProjectFiles + requirements).map { project.appendingPathComponent($0) }
+        return files.compactMap(modificationDate).max()
     }
 }
 
@@ -174,15 +256,18 @@ public struct GoModulesScanner: Sendable {
 }
 
 /// Each folder directly inside `parent` becomes one item, e.g. one per app in ~/Library/Caches.
+/// With `includeFiles`, files directly inside `parent` are items too. Links are never listed.
 public struct ChildFolderScanner: Sendable {
     public let category: CategoryID
     public let parent: URL
     public let minimumBytes: Int64
+    public let includeFiles: Bool
 
-    public init(category: CategoryID, parent: URL, minimumBytes: Int64 = 5_000_000) {
+    public init(category: CategoryID, parent: URL, minimumBytes: Int64 = 5_000_000, includeFiles: Bool = false) {
         self.category = category
         self.parent = parent
         self.minimumBytes = minimumBytes
+        self.includeFiles = includeFiles
     }
 
     public func scan() -> CategoryScan {
@@ -190,7 +275,7 @@ public struct ChildFolderScanner: Sendable {
         let items: [CleanableItem] = names.compactMap { name in
             guard SafetyGuard.nameMatches(name, category: category) else { return nil }
             let url = parent.appendingPathComponent(name)
-            guard isDirectory(url) else { return nil }
+            guard isDirectory(url) || (includeFiles && isRegularFile(url)) else { return nil }
             let bytes = DirectorySize.allocatedBytes(of: url)
             guard bytes >= minimumBytes else { return nil }
             return CleanableItem(category: category, url: url, name: Self.displayName(name, category: category),
